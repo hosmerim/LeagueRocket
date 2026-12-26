@@ -4,7 +4,7 @@ A small, original arcade car-soccer game built with Godot 4. Truly groundbreakin
 
 ## Run
 
-Open this folder in Godot 4 and press **F5** to run the project. You can also open `scenes/main.tscn` and press **F6**. The loading artwork appears during startup, followed by the 3D stadium menu. Use **Open Garage** to switch cars and choose a paint color—because an imported Fennec clearly wandered into this project by pure coincidence.
+Download the file for you operating system and launch the game(Keep every file together in one folder or they might miss each other then lock your computer). The loading artwork appears during startup, followed by the 3D stadium menu. Use **Open Garage** to switch cars and choose a paint color—because an imported Fennec clearly wandered into this project by pure coincidence.
 
 ## Controls
 
