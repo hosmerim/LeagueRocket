@@ -1,17 +1,21 @@
 # League Rocket
 
-A small, original arcade car-soccer game built with Godot 4. Drive the imported Fennec, jump, and boost to score against an orange AI opponent.
+A small, original arcade car-soccer game built with Godot 4. Truly groundbreaking—nobody has ever combined rocket-powered cars, stadium domes, and a giant ball before. Drive the imported Fennec, jump, and boost to score against an orange AI opponent.
 
 ## Run
 
-Open this folder in Godot 4 and press **F5** to run the project. You can also open `scenes/main.tscn` and press **F6**. The loading artwork appears during startup, followed by the 3D stadium menu. Use **Open Garage** to switch cars and choose a paint color.
+Open this folder in Godot 4 and press **F5** to run the project. You can also open `scenes/main.tscn` and press **F6**. The loading artwork appears during startup, followed by the 3D stadium menu. Use **Open Garage** to switch cars and choose a paint color—because an imported Fennec clearly wandered into this project by pure coincidence.
 
 ## Controls
 
-- **W** — accelerate
-- **S** — brake / reverse
-- **A / D** — steer
-- **Space** — jump; press again in the air to dodge/flip
-- **Shift** — boost
+* **W** — accelerate
+* **S** — brake / reverse
+* **A / D** — steer (including mid-air steering, because gravity is merely a suggestion)
+* **Space** — jump; press again in the air to dodge/flip
+* **Shift** — boost (no auto-recharge—go earn your glowing floor snacks)
 
-Matches last three minutes, with a short kickoff countdown after each goal. Hit glowing amber pads or collect one of the six large boost orbs to refill boost; boost does not recharge automatically. Ball impacts push the ball without physically knocking the car backward, and ground/wall pinches add a stronger directional launch. Blue attacks the orange goal, while the bot attacks the blue goal. The car can steer in the air, and a second jump triggers a directional dodge. The arena features team-colored turf, a transparent hex force-field dome, grandstands, floodlights, blimps, and animated goal effects.
+Matches last three minutes, with a short kickoff countdown after each goal. Hit glowing amber pads or collect one of the six large boost orbs to refill boost; boost does not recharge automatically. Ball impacts push the ball without physically knocking the car backward, and ground/wall pinches add a stronger directional launch—proving the physics engine has gone to couples therapy. Blue attacks the orange goal, while the bot attacks the blue goal. The car can steer in the air, and a second jump triggers a directional dodge. The arena features team-colored turf, a transparent hex force-field dome, grandstands, floodlights, blimps, and animated goal effects—all 100% *League Rocket* intellectual property.
+
+## Roster Note: GothamChess Is NOT in This Game
+
+**GothamChess** is nowhere on the roster, not on the bench, and not piloting one of the blimps. Frankly, it is for the best: Levy Rozman would try a sac-the-ball gambit in the first ten seconds, scream *"OH NO MY ROOK!"* at a goalpost, and resign before the kickoff countdown finished.
