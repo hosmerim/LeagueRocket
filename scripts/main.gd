@@ -31,6 +31,16 @@ var garage_button: Button
 var garage_label: Label
 var paint_picker: ColorPickerButton
 var stadium_time := 0.0
+const LEVELS := [["ROOKIE", 0.7, 0.0], ["PRO", 0.9, 0.3], ["ALL-STAR", 1.05, 0.45]]
+var level := 1
+var match_length := 180.0
+var sfx: Node
+var ball_cam := true
+var overtime := false
+var celebrating := false
+var shake := 0.0
+var last_count := 0
+var marker: MeshInstance3D
 var boost_orbs: Array[Node3D] = []
 var world_scoreboards: Array[Label3D] = []
 
@@ -48,6 +58,21 @@ func _ready() -> void:
 	_build_arena()
 	_build_players()
 	_build_hud()
+	sfx = preload("res://scripts/sfx.gd").new()
+	add_child(sfx)
+	var hotkeys := preload("res://scripts/hotkeys.gd").new()
+	hotkeys.game = self
+	hotkeys.process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(hotkeys)
+	for car in [player, opponent]:
+		car.ball_hit.connect(_on_ball_hit)
+	marker = MeshInstance3D.new()
+	var marker_ring := TorusMesh.new()
+	marker_ring.inner_radius = 0.9
+	marker_ring.outer_radius = 1.1
+	marker.mesh = marker_ring
+	marker.material_override = _mat(Color(1.0, 0.95, 0.3), 0.0, 0.5, 2.0)
+	add_child(marker)
 	_build_main_menu()
 	_reset_kickoff()
 	hud_layer.hide()
@@ -103,7 +128,7 @@ func _finish_loading_screen() -> void:
 
 
 func _process(delta: float) -> void:
-	if game_started and match_seconds > 0.0:
+	if game_started and match_seconds > 0.0 and kickoff_seconds <= 0.0 and not celebrating:
 		match_seconds = maxf(0.0, match_seconds - delta)
 	if message_seconds > 0.0:
 		message_seconds -= delta
@@ -113,18 +138,46 @@ func _process(delta: float) -> void:
 		status_label.text = "KICKOFF  •  %d" % ceili(kickoff_seconds)
 	elif status_label.text.begins_with("KICKOFF"):
 		status_label.text = ""
+	if game_started and match_seconds <= 0.0 and score_blue == score_orange and not overtime and not celebrating:
+		overtime = true
+		_reset_kickoff()
+	var count := ceili(kickoff_seconds) if game_started else 0
+	if count != last_count:
+		sfx.play("beep", 2.0 if count == 0 else 1.0)
+		last_count = count
+	var speed := Vector2(player.velocity.x, player.velocity.z).length()
+	sfx.loop("engine", game_started and not is_over(), 0.7 + speed / 25.0)
+	sfx.loop("boost", player.boosting and player.boost > 0.0 and not player.kickoff_locked)
+	shake = move_toward(shake, 0.0, delta * 1.5)
+	camera.h_offset = randf_range(-shake, shake)
+	camera.v_offset = randf_range(-shake, shake)
+	# Ring on the floor shows where the ball will land.
+	var p := ball.global_position
+	var v := ball.linear_velocity
+	var fall := (v.y + sqrt(maxf(0.0, v.y * v.y + 48.0 * (p.y - 1.15)))) / 24.0
+	marker.position = Vector3(clampf(p.x + v.x * fall, -16.5, 16.5), 0.1, clampf(p.z + v.z * fall, -28.5, 28.5))
+	marker.visible = game_started and p.y > 2.5
 	if player != null and camera != null:
 		if game_started:
 			var forward := -player.global_transform.basis.z
 			var desired_position := player.global_position - forward * 12.0 + Vector3.UP * 6.7
-			camera.global_position = camera.global_position.lerp(desired_position, 1.0 - exp(-5.0 * delta))
-			camera.look_at(player.global_position + Vector3.UP * 1.0 + forward * 3.0, Vector3.UP)
+			var look := player.global_position + Vector3.UP + forward * 3.0
+			if ball_cam:
+				var to_ball := ball.global_position - player.global_position
+				to_ball.y = 0.0
+				if to_ball.length() > 0.5:
+					desired_position = player.global_position - to_ball.normalized() * 11.0 + Vector3.UP * 5.5
+					look = player.global_position.lerp(ball.global_position, 0.6) + Vector3.UP
+			desired_position.x = clampf(desired_position.x, -17.0, 17.0)
+			desired_position.z = clampf(desired_position.z, -35.0, 35.0)
+			camera.global_position = camera.global_position.lerp(desired_position, 1.0 - exp(-7.0 * delta))
+			camera.look_at(look, Vector3.UP)
 			var speed_ratio := clampf(Vector2(player.velocity.x, player.velocity.z).length() / 39.0, 0.0, 1.0)
 			camera.fov = lerpf(camera.fov, 76.0 + speed_ratio * 10.0, 1.0 - exp(-3.0 * delta))
 		else:
 			camera.global_position = camera.global_position.lerp(Vector3(4.8, 5.2, 20.0), 1.0 - exp(-3.5 * delta))
 			camera.look_at(Vector3(0.0, 1.0, 12.0), Vector3.UP)
-			player.rotation.y += delta * 0.12
+			player.rotation.y = deg_to_rad(140.0)
 		stadium_time += delta
 		for index in boost_orbs.size():
 			var orb := boost_orbs[index]
@@ -134,12 +187,14 @@ func _process(delta: float) -> void:
 	if score_label:
 		score_label.text = "%02d    :    %02d" % [score_blue, score_orange]
 		timer_label.text = "%02d:%02d" % [floori(match_seconds / 60.0), int(match_seconds) % 60]
+		if overtime:
+			timer_label.text = "OVERTIME"
 		boost_bar.value = player.boost
 		speed_label.text = "%03d KM/H" % int(Vector2(player.velocity.x, player.velocity.z).length() * 5.0)
 	for board in world_scoreboards:
 		board.text = "LEAGUE ROCKET\nBLUE  %d  :  %d  ORANGE" % [score_blue, score_orange]
-	if game_started and match_seconds <= 0.0 and status_label.text == "":
-		status_label.text = "FULL TIME  •  YOU WIN" if score_blue >= score_orange else "FULL TIME  •  REMATCH?"
+	if game_started and is_over() and not celebrating:
+		status_label.text = ("YOU WIN!" if score_blue > score_orange else "BOT WINS") + "  •  R = REMATCH"
 
 
 func _physics_process(delta: float) -> void:
@@ -151,9 +206,9 @@ func _physics_process(delta: float) -> void:
 		return
 	kickoff_seconds = maxf(0.0, kickoff_seconds - delta)
 	if player != null:
-		player.kickoff_locked = kickoff_seconds > 0.0 or match_seconds <= 0.0
+		player.kickoff_locked = kickoff_seconds > 0.0 or is_over()
 	if opponent != null:
-		opponent.kickoff_locked = kickoff_seconds > 0.0 or match_seconds <= 0.0
+		opponent.kickoff_locked = kickoff_seconds > 0.0 or is_over()
 	if ball != null:
 		ball.clamp_speed()
 		if ball.global_position.y < -4.0:
@@ -200,14 +255,14 @@ func _build_arena() -> void:
 	blue_turf.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	var orange_turf := _mat(Color(0.88, 0.16, 0.025, 0.18), 0.0, 0.8, 0.14)
 	orange_turf.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_add_box(self, Vector3(0.0, 0.012, -15.0), Vector3(35.5, 0.025, 29.8), blue_turf, false)
-	_add_box(self, Vector3(0.0, 0.013, 15.0), Vector3(35.5, 0.025, 29.8), orange_turf, false)
+	_add_box(self, Vector3(0.0, 0.012, -15.0), Vector3(35.5, 0.025, 29.8), orange_turf, false)
+	_add_box(self, Vector3(0.0, 0.013, 15.0), Vector3(35.5, 0.025, 29.8), blue_turf, false)
 	for z in range(-25, 30, 5):
 		_add_box(self, Vector3(0.0, 0.035, float(z)), Vector3(35.6, 0.035, 0.055), line_material, false)
 	_add_box(self, Vector3(0.0, 0.04, 0.0), Vector3(35.7, 0.06, 0.14), line_material, false)
 	_add_box(self, Vector3(0.0, 0.04, 0.0), Vector3(0.14, 0.06, 59.5), line_material, false)
-	_add_box(self, Vector3(0.0, 0.04, -15.0), Vector3(0.13, 0.06, 29.8), _mat(Color(0.18, 0.55, 1.0), 0.0, 0.3, 1.4), false)
-	_add_box(self, Vector3(0.0, 0.04, 15.0), Vector3(0.13, 0.06, 29.8), _mat(Color(1.0, 0.34, 0.12), 0.0, 0.3, 1.4), false)
+	_add_box(self, Vector3(0.0, 0.04, -15.0), Vector3(0.13, 0.06, 29.8), _mat(Color(1.0, 0.34, 0.12), 0.0, 0.3, 1.4), false)
+	_add_box(self, Vector3(0.0, 0.04, 15.0), Vector3(0.13, 0.06, 29.8), _mat(Color(0.18, 0.55, 1.0), 0.0, 0.3, 1.4), false)
 	var center_ring := MeshInstance3D.new()
 	var ring := TorusMesh.new()
 	ring.inner_radius = 4.8
@@ -336,6 +391,8 @@ func _on_boost_pad_entered(body: Node3D, pad: Area3D, amount: float) -> void:
 	var car := body as CharacterBody3D
 	car.boost = minf(100.0, car.boost + amount)
 	pad.set_meta("ready", false)
+	if car == player:
+		sfx.play("pickup")
 	pad.set_deferred("monitoring", false)
 	var pickup_visual := pad.get_node_or_null("Indicator") as Node3D
 	if pickup_visual:
@@ -411,6 +468,7 @@ void fragment() {
 	dome.name = "HexagonalDome"
 	dome.mesh = dome_mesh
 	dome.material_override = barrier
+	dome.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(dome)
 	var dome_collider := StaticBody3D.new()
 	dome_collider.name = "DomeCollision"
@@ -547,7 +605,7 @@ func _build_blimps() -> void:
 
 
 func _add_goal(sign_z: float) -> void:
-	var goal_color := blue_material if sign_z < 0.0 else orange_material
+	var goal_color := orange_material if sign_z < 0.0 else blue_material
 	var z := sign_z * (ARENA_HALF_LENGTH - 0.25)
 	var alloy := _mat(Color(0.32, 0.48, 0.62), 0.88, 0.2)
 	var led := _mat(goal_color.albedo_color.lightened(0.18), 0.12, 0.2, 2.2)
@@ -624,7 +682,7 @@ func _build_hud() -> void:
 	status_label.add_theme_constant_override("shadow_offset_x", 2)
 	status_label.add_theme_constant_override("shadow_offset_y", 2)
 
-	var controls := _label(canvas, "W / S  DRIVE     A / D  STEER     SPACE  JUMP  •  SPACE AGAIN  DODGE     SHIFT  BOOST", Vector2(240, 674), Vector2(800, 28), 14, Color(0.72, 0.82, 0.92), HORIZONTAL_ALIGNMENT_CENTER)
+	var controls := _label(canvas, "W / S  DRIVE     A / D  STEER     SPACE  JUMP  •  SPACE AGAIN  DODGE     SHIFT BOOST   CTRL SLIDE   C CAM", Vector2(260, 674), Vector2(800, 28), 14, Color(0.72, 0.82, 0.92), HORIZONTAL_ALIGNMENT_CENTER)
 	controls.add_theme_font_size_override("font_size", 13)
 	speed_label = _label(canvas, "000 KM/H", Vector2(32, 622), Vector2(170, 30), 19, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
 	var boost_caption := _label(canvas, "BOOST", Vector2(32, 656), Vector2(90, 22), 12, Color(0.45, 0.83, 1.0), HORIZONTAL_ALIGNMENT_LEFT)
@@ -646,119 +704,156 @@ func _build_main_menu() -> void:
 	var root := Control.new()
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	menu_layer.add_child(root)
-	var wordmark := _label(root, "LEAGUE ROCKET", Vector2(50.0, 34.0), Vector2(480.0, 58.0), 38, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
-	wordmark.add_theme_font_size_override("font_size", 39)
-	var wordmark_subtitle := _label(root, "RISE  •  RACE  •  SCORE", Vector2(53.0, 86.0), Vector2(420.0, 26.0), 14, Color(0.52, 0.83, 1.0), HORIZONTAL_ALIGNMENT_LEFT)
-	wordmark_subtitle.add_theme_font_size_override("font_size", 14)
-	var mode_tag := _label(root, "EXHIBITION  /  1 VS 1", Vector2(905.0, 46.0), Vector2(320.0, 34.0), 17, Color(0.75, 0.91, 1.0), HORIZONTAL_ALIGNMENT_RIGHT)
-	mode_tag.add_theme_font_size_override("font_size", 16)
 
-	var background := ColorRect.new()
-	background.color = Color(0.025, 0.075, 0.13, 0.2)
-	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	background.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(background)
+	# Dark fade on the left so text reads well and the car stays visible.
+	var gradient := Gradient.new()
+	gradient.set_color(0, Color(0.005, 0.015, 0.04, 0.96))
+	gradient.set_color(1, Color(0.005, 0.015, 0.04, 0.0))
+	var texture := GradientTexture2D.new()
+	texture.gradient = gradient
+	var fade := TextureRect.new()
+	fade.texture = texture
+	fade.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	fade.size = Vector2(760.0, 720.0)
+	fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(fade)
 
-	var shade := ColorRect.new()
-	shade.color = Color(0.008, 0.02, 0.045, 0.18)
-	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(shade)
+	_label(root, "LEAGUE", Vector2(64, 48), Vector2(500, 70), 64, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
+	_label(root, "ROCKET", Vector2(64, 112), Vector2(500, 70), 64, Color(0.2, 0.72, 1.0), HORIZONTAL_ALIGNMENT_LEFT)
 
-	var card := PanelContainer.new()
-	card.position = Vector2(48.0, 142.0)
-	card.size = Vector2(430.0, 555.0)
-	var card_style := StyleBoxFlat.new()
-	card_style.bg_color = Color(0.012, 0.035, 0.075, 0.94)
-	card_style.border_color = Color(0.16, 0.72, 1.0, 0.95)
-	card_style.set_border_width_all(1)
-	card_style.set_corner_radius_all(14)
-	card_style.content_margin_left = 26.0
-	card_style.content_margin_right = 26.0
-	card_style.content_margin_top = 20.0
-	card_style.content_margin_bottom = 20.0
-	card.add_theme_stylebox_override("panel", card_style)
-	root.add_child(card)
+	var home := _menu_page(root)
+	var garage := _menu_page(root)
+	var help := _menu_page(root)
 
-	var menu_items := VBoxContainer.new()
-	menu_items.add_theme_constant_override("separation", 10)
-	card.add_child(menu_items)
-	var eyebrow := _label(menu_items, "SEASON 01   /   EXHIBITION", Vector2.ZERO, Vector2(350.0, 25.0), 14, Color(0.45, 0.82, 1.0), HORIZONTAL_ALIGNMENT_LEFT)
-	eyebrow.add_theme_font_size_override("font_size", 14)
-	var prompt := _label(menu_items, "CHOOSE YOUR MATCH", Vector2.ZERO, Vector2(350.0, 38.0), 28, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
-	prompt.add_theme_font_size_override("font_size", 26)
-	instructions_label = _label(menu_items, "WASD  Drive / steer\nSPACE  Jump, then dodge in air\nSHIFT  Boost · Collect glowing pads\nScore in the orange goal!", Vector2.ZERO, Vector2(350.0, 82.0), 16, Color(0.78, 0.87, 0.96), HORIZONTAL_ALIGNMENT_LEFT)
-	instructions_label.add_theme_font_size_override("font_size", 16)
-	instructions_label.visible = false
-	garage_label = _label(menu_items, "FENNEC GARAGE  /  PAINT", Vector2.ZERO, Vector2(350.0, 28.0), 15, Color(0.6, 0.86, 1.0), HORIZONTAL_ALIGNMENT_LEFT)
-	garage_label.add_theme_font_size_override("font_size", 15)
-	garage_label.visible = false
+	var play := _menu_button(home, "PLAY MATCH", true)
+	play.pressed.connect(_start_match)
+	var bot := _menu_button(home, "BOT   <  PRO  >")
+	bot.pressed.connect(_cycle_level.bind(bot))
+	var length := _menu_button(home, "LENGTH   <  3 MIN  >")
+	length.pressed.connect(_cycle_length.bind(length))
+	_menu_button(home, "GARAGE").pressed.connect(_show_page.bind(garage, [home, garage, help]))
+	_menu_button(home, "HOW TO PLAY").pressed.connect(_show_page.bind(help, [home, garage, help]))
+	_menu_button(home, "QUIT").pressed.connect(get_tree().quit)
+
+	_label(garage, "PAINT YOUR CAR", Vector2.ZERO, Vector2(380, 30), 20, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
+	var grid := GridContainer.new()
+	grid.columns = 4
+	grid.add_theme_constant_override("h_separation", 12)
+	grid.add_theme_constant_override("v_separation", 12)
+	garage.add_child(grid)
+	for color in [Color(0.03, 0.48, 1.0), Color(0.55, 0.2, 0.95), Color(0.95, 0.15, 0.45), Color(0.9, 0.08, 0.08), Color(1.0, 0.75, 0.05), Color(0.1, 0.8, 0.35), Color(0.92, 0.94, 0.97), Color(0.06, 0.07, 0.09)]:
+		var swatch := Button.new()
+		swatch.custom_minimum_size = Vector2(86, 64)
+		for state in ["normal", "hover", "pressed", "focus"]:
+			var box := StyleBoxFlat.new()
+			box.bg_color = color
+			box.set_corner_radius_all(10)
+			box.set_border_width_all(3 if state in ["hover", "focus"] else 0)
+			box.border_color = Color.WHITE if color.get_luminance() < 0.8 else Color(0.2, 0.72, 1.0)
+			swatch.add_theme_stylebox_override(state, box)
+		swatch.pressed.connect(_on_paint_changed.bind(color))
+		grid.add_child(swatch)
 	paint_picker = ColorPickerButton.new()
-	paint_picker.text = "OPEN COLOR PICKER"
-	paint_picker.custom_minimum_size = Vector2(350.0, 50.0)
+	paint_picker.text = "CUSTOM COLOR"
+	paint_picker.custom_minimum_size = Vector2(380, 46)
 	paint_picker.color = player.paint
 	paint_picker.color_changed.connect(_on_paint_changed)
-	paint_picker.visible = false
-	menu_items.add_child(paint_picker)
-	var play_button := _make_menu_button("PLAY MATCH", true)
-	play_button.pressed.connect(_start_match)
-	menu_items.add_child(play_button)
-	garage_button = _make_menu_button("OPEN GARAGE", false)
-	garage_button.pressed.connect(_toggle_garage)
-	menu_items.add_child(garage_button)
-	controls_button = _make_menu_button("HOW TO PLAY", false)
-	controls_button.pressed.connect(_toggle_instructions)
-	menu_items.add_child(controls_button)
-	var quit_button := _make_menu_button("QUIT GAME", false)
-	quit_button.pressed.connect(get_tree().quit)
-	menu_items.add_child(quit_button)
+	garage.add_child(paint_picker)
+	_menu_button(garage, "BACK").pressed.connect(_show_page.bind(home, [home, garage, help]))
+
+	_label(help, "W / S   Drive and reverse\nA / D   Steer\nSPACE   Jump, press again to dodge\nSHIFT   Boost\nCTRL   Powerslide\nC   Ball cam\nESC   Pause\nR   Rematch after full time\n\nScore in the orange goal!", Vector2.ZERO, Vector2(380, 290), 19, Color(0.82, 0.9, 0.98), HORIZONTAL_ALIGNMENT_LEFT)
+	_menu_button(help, "BACK").pressed.connect(_show_page.bind(home, [home, garage, help]))
+
 	player.visual_root.scale = Vector3.ONE * 2.5
 	player.set_physics_process(false)
 	opponent.set_physics_process(false)
-	play_button.grab_focus()
+	_show_page(home, [home, garage, help])
+	# The menu appears after loading, so focus the first button then.
+	menu_layer.visibility_changed.connect(func():
+		if menu_layer.visible:
+			play.grab_focus())
 
 
-func _make_menu_button(text: String, highlighted: bool) -> Button:
+func _menu_page(root: Control) -> VBoxContainer:
+	var page := VBoxContainer.new()
+	page.position = Vector2(64, 220)
+	page.size = Vector2(380, 450)
+	page.add_theme_constant_override("separation", 12)
+	root.add_child(page)
+	return page
+
+
+func _menu_button(page: Control, text: String, primary := false) -> Button:
 	var button := Button.new()
 	button.text = text
-	button.custom_minimum_size = Vector2(0.0, 50.0)
-	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	button.add_theme_font_size_override("font_size", 18)
-	button.add_theme_color_override("font_color", Color.WHITE)
-	button.add_theme_color_override("font_hover_color", Color.WHITE)
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(0.02, 0.48, 0.9, 0.96) if highlighted else Color(0.035, 0.12, 0.21, 0.96)
-	normal.border_color = Color(0.35, 0.82, 1.0, 0.95)
-	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(8)
-	normal.content_margin_left = 16.0
-	var hover := normal.duplicate() as StyleBoxFlat
-	hover.bg_color = Color(0.04, 0.62, 1.0, 1.0) if highlighted else Color(0.07, 0.22, 0.34, 1.0)
-	button.add_theme_stylebox_override("normal", normal)
-	button.add_theme_stylebox_override("hover", hover)
-	button.add_theme_stylebox_override("pressed", hover)
-	button.add_theme_stylebox_override("focus", hover)
+	button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	button.custom_minimum_size = Vector2(380, 68 if primary else 52)
+	button.add_theme_font_size_override("font_size", 28 if primary else 19)
+	for state in ["normal", "hover", "pressed", "focus"]:
+		var box := StyleBoxFlat.new()
+		var active: bool = state != "normal"
+		box.bg_color = Color(0.05, 0.55, 0.95) if active else Color(0.04, 0.12, 0.22, 0.85)
+		box.border_color = Color(0.2, 0.72, 1.0)
+		box.border_width_left = 8 if primary or active else 3
+		box.set_corner_radius_all(6)
+		box.content_margin_left = 34.0 if active else 24.0
+		button.add_theme_stylebox_override(state, box)
+	button.mouse_entered.connect(button.grab_focus)
+	page.add_child(button)
 	return button
 
 
-func _toggle_instructions() -> void:
-	instructions_label.visible = not instructions_label.visible
-	controls_button.text = "HIDE CONTROLS" if instructions_label.visible else "HOW TO PLAY"
+func _show_page(target: Control, pages: Array) -> void:
+	for page in pages:
+		page.visible = page == target
+	target.modulate.a = 0.0
+	target.position.x = 30.0
+	var tween := create_tween().set_parallel(true)
+	tween.tween_property(target, "modulate:a", 1.0, 0.2)
+	tween.tween_property(target, "position:x", 64.0, 0.25).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
+	for child in target.get_children():
+		if child is Button:
+			child.grab_focus()
+			break
 
 
-func _toggle_garage() -> void:
-	var show_garage := not paint_picker.visible
-	paint_picker.visible = show_garage
-	garage_label.visible = show_garage
-	instructions_label.visible = false
-	controls_button.text = "HOW TO PLAY"
-	garage_button.text = "DONE CUSTOMIZING" if show_garage else "OPEN GARAGE"
+func _cycle_length(button: Button) -> void:
+	match_length = 60.0 if match_length >= 300.0 else (300.0 if match_length >= 180.0 else 180.0)
+	button.text = "LENGTH   <  %d MIN  >" % int(match_length / 60.0)
+
+
 func _on_paint_changed(color: Color) -> void:
 	if player:
 		player.set_paint(color)
 
 
+func is_over() -> bool:
+	return match_seconds <= 0.0 and not overtime and score_blue != score_orange
+
+
+func rematch() -> void:
+	score_blue = 0
+	score_orange = 0
+	match_seconds = match_length
+	message_seconds = 0.0
+	status_label.text = ""
+	_reset_kickoff()
+
+
+func _cycle_level(button: Button) -> void:
+	level = (level + 1) % LEVELS.size()
+	button.text = "BOT   <  %s  >" % LEVELS[level][0]
+
+
+func _on_ball_hit(speed: float) -> void:
+	sfx.play("hit", randf_range(0.85, 1.15))
+	shake = maxf(shake, speed / 120.0)
+
+
 func _start_match() -> void:
+	match_seconds = match_length
+	opponent.skill_speed = LEVELS[level][1]
+	opponent.skill_lead = LEVELS[level][2]
 	game_started = true
 	menu_layer.hide()
 	hud_layer.show()
@@ -816,7 +911,7 @@ func _add_box(parent: Node3D, at: Vector3, dimensions: Vector3, material: Materi
 
 
 func _on_goal_entered(body: Node3D, sign_z: float) -> void:
-	if body != ball or kickoff_seconds > 0.0 or match_seconds <= 0.0:
+	if body != ball or kickoff_seconds > 0.0 or is_over() or celebrating:
 		return
 	if sign_z > 0.0:
 		score_orange += 1
@@ -826,11 +921,20 @@ func _on_goal_entered(body: Node3D, sign_z: float) -> void:
 		status_label.text = "GOAL!  BLUE SCORES"
 	_play_goal_effect(sign_z)
 	message_seconds = 2.4
-	_reset_kickoff()
+	overtime = false
+	celebrating = true
+	sfx.play("goal")
+	shake = 0.7
+	Engine.time_scale = 0.35
+	await get_tree().create_timer(1.6, false, false, true).timeout
+	Engine.time_scale = 1.0
+	celebrating = false
+	if not is_over():
+		_reset_kickoff()
 
 
 func _play_goal_effect(sign_z: float) -> void:
-	var team_color := Color(0.08, 0.48, 1.0) if sign_z < 0.0 else Color(1.0, 0.28, 0.06)
+	var team_color := Color(0.08, 0.48, 1.0) if sign_z > 0.0 else Color(1.0, 0.28, 0.06)
 	var effect_root := Node3D.new()
 	effect_root.position = Vector3(0.0, 3.0, sign_z * 30.8)
 	add_child(effect_root)

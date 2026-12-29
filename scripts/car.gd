@@ -23,6 +23,10 @@ var jumps_used := 0
 var bot_jump_cooldown := 0.0
 var ball_hit_cooldown := 0.0
 var visual_root: Node3D
+signal ball_hit(speed: float)
+var skill_speed := 1.0
+var skill_lead := 0.3
+var drifting := false
 var car_model: Node3D
 
 
@@ -50,6 +54,7 @@ func _physics_process(delta: float) -> void:
 	var forward := -global_transform.basis.z
 	var forward_speed := Vector2(velocity.x, velocity.z).dot(Vector2(forward.x, forward.z))
 	var speed_limit := BOOST_SPEED if boosting and boost > 0.0 else MAX_SPEED
+	speed_limit *= skill_speed
 	var target_speed := throttle * speed_limit
 	var acceleration := ACCELERATION if absf(target_speed) > absf(forward_speed) else ACCELERATION * 1.8
 	if absf(throttle) < 0.01:
@@ -57,12 +62,13 @@ func _physics_process(delta: float) -> void:
 	var grounded := is_on_floor()
 	var turn_direction := 1.0 if forward_speed >= 0.0 else -1.0
 	var turn_strength := clampf(absf(forward_speed) / 5.0, 0.25, 1.0)
-	rotation.y -= steering * TURN_RATE * turn_direction * delta * turn_strength * (1.0 if grounded else 0.45)
+	rotation.y -= steering * TURN_RATE * turn_direction * delta * turn_strength * (1.7 if drifting else 1.0) * (1.0 if grounded else 0.45)
 	forward = -global_transform.basis.z
 	if grounded:
 		forward_speed = move_toward(forward_speed, target_speed, acceleration * delta)
-		velocity.x = forward.x * forward_speed
-		velocity.z = forward.z * forward_speed
+		var grip := 1.0 - exp(-(2.5 if drifting else 30.0) * delta)
+		velocity.x = lerpf(velocity.x, forward.x * forward_speed, grip)
+		velocity.z = lerpf(velocity.z, forward.z * forward_speed, grip)
 	else:
 		var air_velocity := Vector3(velocity.x, 0.0, velocity.z)
 		air_velocity = air_velocity.move_toward(forward * target_speed, ACCELERATION * 0.28 * delta)
@@ -121,6 +127,10 @@ func _resolve_ball_collision(incoming_velocity: Vector3) -> void:
 				hit_direction = Vector3(forward.x, 0.0, forward.z).normalized()
 			var hit_strength := 4.0 + minf(incoming_horizontal.length(), BOOST_SPEED) * 0.55
 			var vertical_impulse := 1.25
+			if collision.get_normal().y > 0.5:
+				# Hit with the underside: push the ball away and down.
+				hit_direction = (-collision.get_normal()).normalized()
+				vertical_impulse = 0.0
 			var pinch_normal: Vector3 = hit_body.pinch_surface_normal()
 			if pinch_normal != Vector3.ZERO:
 				hit_strength = 10.0 + minf(incoming_horizontal.length(), BOOST_SPEED) * 1.05
@@ -135,11 +145,16 @@ func _resolve_ball_collision(incoming_velocity: Vector3) -> void:
 					vertical_impulse = 1.8
 			hit_body.apply_central_impulse(hit_direction * hit_strength + Vector3.UP * vertical_impulse)
 			ball_hit_cooldown = 0.18
+			ball_hit.emit(incoming_horizontal.length())
 		var horizontal_normal := Vector3(collision.get_normal().x, 0.0, collision.get_normal().z).normalized()
 		var approach_speed := incoming_velocity.dot(horizontal_normal)
 		var no_bounce_velocity := incoming_velocity
 		if approach_speed < 0.0:
 			no_bounce_velocity -= horizontal_normal * approach_speed
+		# The ball must never launch the car upwards.
+		no_bounce_velocity.y = minf(incoming_velocity.y, 0.0) if collision.get_normal().y > 0.3 else incoming_velocity.y
+		if collision.get_normal().y > 0.7:
+			no_bounce_velocity += horizontal_normal * 5.0 # slide off the top
 		velocity = no_bounce_velocity
 		break
 
@@ -162,14 +177,22 @@ func _update_player_input() -> void:
 	throttle = float(Input.is_key_pressed(KEY_W)) - float(Input.is_key_pressed(KEY_S))
 	steering = float(Input.is_key_pressed(KEY_D)) - float(Input.is_key_pressed(KEY_A))
 	boosting = Input.is_key_pressed(KEY_SHIFT) and throttle > 0.0
+	drifting = Input.is_key_pressed(KEY_CTRL)
 
 
 func _update_bot() -> void:
 	if ball == null:
 		return
-	var attack_goal := Vector3(0.0, 0.0, -28.0)
-	var goal_direction := (attack_goal - ball.global_position).normalized()
-	var target := ball.global_position - goal_direction * 3.6
+	var attack_goal := Vector3(0.0, 0.0, 30.0)
+	var future := ball.global_position + ball.linear_velocity * skill_lead
+	future.x = clampf(future.x, -16.0, 16.0)
+	future.z = clampf(future.z, -28.0, 28.0)
+	var goal_direction := (attack_goal - future).normalized()
+	var target := future - goal_direction * 3.0
+	# On the wrong side of the ball: circle around instead of own-goaling.
+	if global_position.z > future.z + 1.0:
+		var side := 1.0 if global_position.x >= future.x else -1.0
+		target = future + Vector3(side * 5.0, 0.0, -6.0)
 	var to_target := target - global_position
 	to_target.y = 0.0
 	if to_target.length() < 1.2:
@@ -188,11 +211,15 @@ func _build_car() -> void:
 	collision_layer = 4
 	collision_mask = 3
 	safe_margin = 0.06
+	# Never treat the ball as ground, and never inherit its velocity.
+	platform_floor_layers = 1
+	platform_wall_layers = 0
+	platform_on_leave = CharacterBody3D.PLATFORM_ON_LEAVE_DO_NOTHING
 	var collider := CollisionShape3D.new()
 	var body_shape := BoxShape3D.new()
 	body_shape.size = Vector3(1.95, 1.05, 2.95)
 	collider.shape = body_shape
-	collider.position.y = 0.88
+	collider.position.y = 0.525
 	add_child(collider)
 	visual_root = Node3D.new()
 	visual_root.name = "CarVisuals"
@@ -212,7 +239,7 @@ func _fit_model_to_car() -> void:
 	var model_inverse := car_model.global_transform.affine_inverse()
 	for node in meshes:
 		var mesh_instance := node as MeshInstance3D
-		var mesh_bounds: AABB = mesh_instance.get_aabb() * (model_inverse * mesh_instance.global_transform)
+		var mesh_bounds: AABB = (model_inverse * mesh_instance.global_transform) * mesh_instance.get_aabb()
 		if first_mesh:
 			combined = mesh_bounds
 			first_mesh = false
