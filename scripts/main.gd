@@ -6,6 +6,18 @@ const ARENA_HALF_WIDTH := 18.0
 const ARENA_HALF_LENGTH := 30.0
 const GOAL_HALF_WIDTH := 6.0
 const GOAL_HEIGHT := 6.5
+const GOAL_LINE := ARENA_HALF_LENGTH - 0.25
+const BALL_RADIUS := 1.15
+# Index 0 is blue (you), 1 is orange (bot).
+var goals := [0, 0]
+var shots := [0, 0]
+var saves := [0, 0]
+var last_touch := -1
+var pending := []
+var popup_label: Label
+var popup_seconds := 0.0
+var bot_button: Button
+var length_button: Button
 
 var player: CharacterBody3D
 var opponent: CharacterBody3D
@@ -18,7 +30,12 @@ var message_seconds := 0.0
 var score_label: Label
 var timer_label: Label
 var status_label: Label
-var boost_bar: ProgressBar
+var boost_gauge: Control
+var end_layer: CanvasLayer
+var end_title: Label
+var end_score: Label
+var end_stats: Label
+var menu_pages: Array = []
 var speed_label: Label
 var hud_layer: CanvasLayer
 var kickoff_seconds := 0.0
@@ -52,6 +69,7 @@ var line_material: StandardMaterial3D
 
 
 func _ready() -> void:
+	_setup_language()
 	_build_loading_screen()
 	_build_materials()
 	_build_world()
@@ -65,7 +83,7 @@ func _ready() -> void:
 	hotkeys.process_mode = Node.PROCESS_MODE_ALWAYS
 	add_child(hotkeys)
 	for car in [player, opponent]:
-		car.ball_hit.connect(_on_ball_hit)
+		car.ball_hit.connect(_on_ball_hit.bind(0 if car == player else 1))
 	marker = MeshInstance3D.new()
 	var marker_ring := TorusMesh.new()
 	marker_ring.inner_radius = 0.9
@@ -74,6 +92,7 @@ func _ready() -> void:
 	marker.material_override = _mat(Color(1.0, 0.95, 0.3), 0.0, 0.5, 2.0)
 	add_child(marker)
 	_build_main_menu()
+	_build_end_menu()
 	_reset_kickoff()
 	hud_layer.hide()
 	menu_layer.hide()
@@ -135,8 +154,8 @@ func _process(delta: float) -> void:
 		if message_seconds <= 0.0:
 			status_label.text = ""
 	if game_started and kickoff_seconds > 0.0 and message_seconds <= 0.0 and match_seconds > 0.0:
-		status_label.text = "KICKOFF  •  %d" % ceili(kickoff_seconds)
-	elif status_label.text.begins_with("KICKOFF"):
+		status_label.text = tr("KICKOFF  •  %d") % ceili(kickoff_seconds)
+	elif status_label.text.begins_with(tr("KICKOFF  •  %d").get_slice(" ", 0)):
 		status_label.text = ""
 	if game_started and match_seconds <= 0.0 and score_blue == score_orange and not overtime and not celebrating:
 		overtime = true
@@ -154,9 +173,10 @@ func _process(delta: float) -> void:
 	# Ring on the floor shows where the ball will land.
 	var p := ball.global_position
 	var v := ball.linear_velocity
-	var fall := (v.y + sqrt(maxf(0.0, v.y * v.y + 48.0 * (p.y - 1.15)))) / 24.0
+	var fall := (v.y + sqrt(maxf(0.0, v.y * v.y + 31.2 * (p.y - 1.15)))) / 15.6
 	marker.position = Vector3(clampf(p.x + v.x * fall, -16.5, 16.5), 0.1, clampf(p.z + v.z * fall, -28.5, 28.5))
 	marker.visible = game_started and p.y > 2.5
+	_update_stats(delta)
 	if player != null and camera != null:
 		if game_started:
 			var forward := -player.global_transform.basis.z
@@ -189,15 +209,18 @@ func _process(delta: float) -> void:
 		timer_label.text = "%02d:%02d" % [floori(match_seconds / 60.0), int(match_seconds) % 60]
 		if overtime:
 			timer_label.text = "OVERTIME"
-		boost_bar.value = player.boost
-		speed_label.text = "%03d KM/H" % int(Vector2(player.velocity.x, player.velocity.z).length() * 5.0)
+		boost_gauge.value = player.boost
+		speed_label.text = tr("%03d KM/H") % int(Vector2(player.velocity.x, player.velocity.z).length() * 5.0)
 	for board in world_scoreboards:
-		board.text = "LEAGUE ROCKET\nBLUE  %d  :  %d  ORANGE" % [score_blue, score_orange]
-	if game_started and is_over() and not celebrating:
-		status_label.text = ("YOU WIN!" if score_blue > score_orange else "BOT WINS") + "  •  R = REMATCH"
+		board.text = tr("LEAGUE ROCKET\nBLUE  %d  :  %d  ORANGE") % [score_blue, score_orange]
+	var finished := game_started and is_over() and not celebrating
+	if finished and not end_layer.visible:
+		_fill_end_menu()
+	end_layer.visible = finished
 
 
 func _physics_process(delta: float) -> void:
+	_check_rules(delta)
 	if not game_started:
 		if player != null:
 			player.kickoff_locked = true
@@ -280,8 +303,8 @@ func _build_arena() -> void:
 	_add_box(self, Vector3(0.0, 4.0, ARENA_HALF_LENGTH), Vector3(36.0, 8.0, 1.0), wall_material, true, true)
 	_add_goal(1.0)
 	_add_goal(-1.0)
-	_add_goal_detector(1.0)
-	_add_goal_detector(-1.0)
+	for side in [-1.0, 1.0]:
+		_add_box(self, Vector3(0.0, 0.075, side * GOAL_LINE), Vector3(GOAL_HALF_WIDTH * 2.0, 0.07, 0.26), _mat(Color.WHITE, 0.0, 0.3, 2.5), false)
 	_build_forcefield()
 	_build_grandstands()
 	_build_stadium_lights()
@@ -617,21 +640,11 @@ func _add_goal(sign_z: float) -> void:
 	_add_box(self, Vector3(0.0, GOAL_HEIGHT + 0.25, z - sign_z * 0.34), Vector3(GOAL_HALF_WIDTH * 2.0, 0.14, 0.16), led, false)
 	# Goal tunnel floor and glowing back panel.
 	_add_box(self, Vector3(0.0, -0.02, sign_z * 33.0), Vector3(12.0, 0.12, 7.0), goal_color, true)
-	_add_box(self, Vector3(0.0, 3.0, sign_z * 36.2), Vector3(12.0, 6.0, 0.2), _mat(goal_color.albedo_color.darkened(0.55), 0.1, 0.5, 0.5), false)
-
-
-func _add_goal_detector(sign_z: float) -> void:
-	var detector := Area3D.new()
-	detector.position = Vector3(0.0, 3.0, sign_z * 30.7)
-	var shape_node := CollisionShape3D.new()
-	var shape := BoxShape3D.new()
-	shape.size = Vector3(11.8, 5.8, 3.2)
-	shape_node.shape = shape
-	detector.add_child(shape_node)
-	detector.body_entered.connect(_on_goal_entered.bind(sign_z))
-	detector.collision_layer = 0
-	detector.collision_mask = 2
-	add_child(detector)
+	_add_box(self, Vector3(0.0, 3.0, sign_z * 36.2), Vector3(12.0, 6.0, 0.2), _mat(goal_color.albedo_color.darkened(0.55), 0.1, 0.5, 0.5), true)
+	# Close the tunnel so nothing can fall off the map.
+	for side in [-1.0, 1.0]:
+		_add_box(self, Vector3(side * (GOAL_HALF_WIDTH + 0.25), GOAL_HEIGHT / 2.0, sign_z * 33.25), Vector3(0.5, GOAL_HEIGHT, 6.5), wall_material, true)
+	_add_box(self, Vector3(0.0, GOAL_HEIGHT + 0.25, sign_z * 33.25), Vector3(GOAL_HALF_WIDTH * 2.0 + 1.0, 0.5, 6.5), wall_material, true)
 
 
 func _build_players() -> void:
@@ -684,17 +697,12 @@ func _build_hud() -> void:
 
 	var controls := _label(canvas, "W / S  DRIVE     A / D  STEER     SPACE  JUMP  •  SPACE AGAIN  DODGE     SHIFT BOOST   CTRL SLIDE   C CAM", Vector2(260, 674), Vector2(800, 28), 14, Color(0.72, 0.82, 0.92), HORIZONTAL_ALIGNMENT_CENTER)
 	controls.add_theme_font_size_override("font_size", 13)
+	popup_label = _label(canvas, "", Vector2(240, 210), Vector2(800, 70), 26, Color(1.0, 0.88, 0.3), HORIZONTAL_ALIGNMENT_CENTER)
 	speed_label = _label(canvas, "000 KM/H", Vector2(32, 622), Vector2(170, 30), 19, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
-	var boost_caption := _label(canvas, "BOOST", Vector2(32, 656), Vector2(90, 22), 12, Color(0.45, 0.83, 1.0), HORIZONTAL_ALIGNMENT_LEFT)
-	boost_caption.add_theme_font_size_override("font_size", 12)
-	boost_bar = ProgressBar.new()
-	boost_bar.position = Vector2(32, 680)
-	boost_bar.size = Vector2(210, 16)
-	boost_bar.min_value = 0.0
-	boost_bar.max_value = 100.0
-	boost_bar.value = 100.0
-	boost_bar.show_percentage = false
-	canvas.add_child(boost_bar)
+	boost_gauge = preload("res://scripts/boost_gauge.gd").new()
+	boost_gauge.position = Vector2(1098, 538)
+	boost_gauge.size = Vector2(150, 150)
+	canvas.add_child(boost_gauge)
 
 
 func _build_main_menu() -> void:
@@ -727,12 +735,17 @@ func _build_main_menu() -> void:
 
 	var play := _menu_button(home, "PLAY MATCH", true)
 	play.pressed.connect(_start_match)
-	var bot := _menu_button(home, "BOT   <  PRO  >")
+	var bot := _menu_button(home, "BOT")
+	bot_button = bot
 	bot.pressed.connect(_cycle_level.bind(bot))
-	var length := _menu_button(home, "LENGTH   <  3 MIN  >")
+	var length := _menu_button(home, "LENGTH")
+	length_button = length
 	length.pressed.connect(_cycle_length.bind(length))
 	_menu_button(home, "GARAGE").pressed.connect(_show_page.bind(garage, [home, garage, help]))
 	_menu_button(home, "HOW TO PLAY").pressed.connect(_show_page.bind(help, [home, garage, help]))
+	var language := _menu_button(home, "LANGUAGE: ENGLISH")
+	language.pressed.connect(_toggle_language.bind(language))
+	_refresh_menu_text()
 	_menu_button(home, "QUIT").pressed.connect(get_tree().quit)
 
 	_label(garage, "PAINT YOUR CAR", Vector2.ZERO, Vector2(380, 30), 20, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
@@ -767,7 +780,8 @@ func _build_main_menu() -> void:
 	player.visual_root.scale = Vector3.ONE * 2.5
 	player.set_physics_process(false)
 	opponent.set_physics_process(false)
-	_show_page(home, [home, garage, help])
+	menu_pages = [home, garage, help]
+	_show_page(home, menu_pages)
 	# The menu appears after loading, so focus the first button then.
 	menu_layer.visibility_changed.connect(func():
 		if menu_layer.visible:
@@ -776,9 +790,9 @@ func _build_main_menu() -> void:
 
 func _menu_page(root: Control) -> VBoxContainer:
 	var page := VBoxContainer.new()
-	page.position = Vector2(64, 220)
+	page.position = Vector2(64, 200)
 	page.size = Vector2(380, 450)
-	page.add_theme_constant_override("separation", 12)
+	page.add_theme_constant_override("separation", 9)
 	root.add_child(page)
 	return page
 
@@ -787,7 +801,7 @@ func _menu_button(page: Control, text: String, primary := false) -> Button:
 	var button := Button.new()
 	button.text = text
 	button.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	button.custom_minimum_size = Vector2(380, 68 if primary else 52)
+	button.custom_minimum_size = Vector2(380, 62 if primary else 48)
 	button.add_theme_font_size_override("font_size", 28 if primary else 19)
 	for state in ["normal", "hover", "pressed", "focus"]:
 		var box := StyleBoxFlat.new()
@@ -819,7 +833,7 @@ func _show_page(target: Control, pages: Array) -> void:
 
 func _cycle_length(button: Button) -> void:
 	match_length = 60.0 if match_length >= 300.0 else (300.0 if match_length >= 180.0 else 180.0)
-	button.text = "LENGTH   <  %d MIN  >" % int(match_length / 60.0)
+	_refresh_menu_text()
 
 
 func _on_paint_changed(color: Color) -> void:
@@ -832,6 +846,10 @@ func is_over() -> bool:
 
 
 func rematch() -> void:
+	goals = [0, 0]
+	shots = [0, 0]
+	saves = [0, 0]
+	last_touch = -1
 	score_blue = 0
 	score_orange = 0
 	match_seconds = match_length
@@ -842,10 +860,12 @@ func rematch() -> void:
 
 func _cycle_level(button: Button) -> void:
 	level = (level + 1) % LEVELS.size()
-	button.text = "BOT   <  %s  >" % LEVELS[level][0]
+	_refresh_menu_text()
 
 
-func _on_ball_hit(speed: float) -> void:
+func _on_ball_hit(speed: float, team: int) -> void:
+	last_touch = team
+	pending.append({"team": team, "time": 0.12, "before": _predict_goal()})
 	sfx.play("hit", randf_range(0.85, 1.15))
 	shake = maxf(shake, speed / 120.0)
 
@@ -862,6 +882,69 @@ func _start_match() -> void:
 	opponent.set_physics_process(true)
 	ball.freeze = false
 	_reset_kickoff()
+
+
+func _build_end_menu() -> void:
+	end_layer = CanvasLayer.new()
+	end_layer.layer = 15
+	end_layer.visible = false
+	add_child(end_layer)
+	var shade := ColorRect.new() # also blocks clicks to anything behind it
+	shade.color = Color(0.005, 0.015, 0.04, 0.72)
+	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	end_layer.add_child(shade)
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	shade.add_child(center)
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 14)
+	center.add_child(column)
+	end_title = _label(column, "", Vector2.ZERO, Vector2.ZERO, 56, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	end_score = _label(column, "", Vector2.ZERO, Vector2.ZERO, 44, Color(0.55, 0.88, 1.0), HORIZONTAL_ALIGNMENT_CENTER)
+	end_stats = _label(column, "", Vector2.ZERO, Vector2.ZERO, 20, Color(0.82, 0.9, 0.98), HORIZONTAL_ALIGNMENT_CENTER)
+	_end_button(column, "REMATCH", true).pressed.connect(rematch)
+	_end_button(column, "MAIN MENU").pressed.connect(_return_to_menu)
+
+
+# Mouse only, so a held SPACE (jump) can't skip the screen by accident.
+func _end_button(parent: Control, text: String, primary := false) -> Button:
+	var button := _menu_button(parent, text, primary)
+	button.mouse_entered.disconnect(button.grab_focus)
+	button.focus_mode = Control.FOCUS_NONE
+	button.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	return button
+
+
+func _fill_end_menu() -> void:
+	status_label.text = ""
+	var won := score_blue > score_orange
+	end_title.text = "YOU WIN!" if won else "BOT WINS"
+	end_title.add_theme_color_override("font_color", Color(0.2, 0.72, 1.0) if won else Color(1.0, 0.5, 0.2))
+	end_score.text = "%d  :  %d" % [score_blue, score_orange]
+	var row := tr("GOALS %d    SHOTS %d    SAVES %d")
+	end_stats.text = tr("BLUE") + ":   " + row % [goals[0], shots[0], saves[0]] + "\n" + tr("ORANGE") + ":   " + row % [goals[1], shots[1], saves[1]]
+
+
+func _return_to_menu() -> void:
+	game_started = false
+	end_layer.hide()
+	hud_layer.hide()
+	rematch() # clears score, stats and positions
+	overtime = false
+	pending.clear()
+	popup_seconds = 0.0
+	shake = 0.0
+	camera.fov = 76.0
+	ball.freeze = true
+	for car in [player, opponent]:
+		car.set_physics_process(false)
+		car.boosting = false
+		car.visual_root.rotation = Vector3.ZERO
+		car.visual_root.get_node("BoostFlame").visible = false
+	player.visual_root.scale = Vector3.ONE * 2.5
+	_show_page(menu_pages[0], menu_pages)
+	menu_layer.show()
 
 
 func _label(parent: Node, text: String, at: Vector2, dimensions: Vector2, size: int, color: Color, alignment: HorizontalAlignment) -> Label:
@@ -913,6 +996,12 @@ func _add_box(parent: Node3D, at: Vector3, dimensions: Vector3, material: Materi
 func _on_goal_entered(body: Node3D, sign_z: float) -> void:
 	if body != ball or kickoff_seconds > 0.0 or is_over() or celebrating:
 		return
+	var scorer := 1 if sign_z > 0.0 else 0
+	if last_touch == scorer:
+		goals[scorer] += 1
+		_popup("GOAL!")
+	last_touch = -1
+	pending.clear()
 	if sign_z > 0.0:
 		score_orange += 1
 		status_label.text = "GOAL!  ORANGE SCORES"
@@ -1008,3 +1097,79 @@ func _mat(color: Color, metallic: float, roughness: float, emission := 0.0) -> S
 		material.emission = color
 		material.emission_energy_multiplier = emission
 	return material
+
+
+func _check_rules(delta: float) -> void:
+	if not game_started or ball == null or celebrating or kickoff_seconds > 0.0 or is_over():
+		pending.clear()
+		return
+	var p := ball.global_position
+	# A goal counts only when the whole ball is over the line, between the posts.
+	if absf(p.z) - BALL_RADIUS > GOAL_LINE and absf(p.x) < GOAL_HALF_WIDTH and p.y < GOAL_HEIGHT:
+		_on_goal_entered(ball, signf(p.z))
+		return
+	# Judge each touch a moment later, once the ball has its new velocity.
+	for touch in pending.duplicate():
+		touch.time -= delta
+		if touch.time > 0.0:
+			continue
+		pending.erase(touch)
+		var team: int = touch.team
+		var own_goal := 1.0 if team == 0 else -1.0
+		var heading := _predict_goal()
+		if touch.before == own_goal and heading != own_goal:
+			saves[team] += 1
+			_popup("SAVE!")
+		elif heading == -own_goal and touch.before != -own_goal:
+			shots[team] += 1
+			_popup("SHOT ON GOAL!")
+
+
+# Returns the z sign of the goal the ball is heading into, or 0.
+func _predict_goal() -> float:
+	var p := ball.global_position
+	var v := ball.linear_velocity
+	var step := 1.0 / 30.0
+	for i in 90:
+		v.y -= 15.6 * step
+		p += v * step
+		if p.y < BALL_RADIUS:
+			p.y = BALL_RADIUS
+			v.y = absf(v.y) * 0.65
+		if absf(p.x) > 16.35:
+			v.x = -v.x * 0.8
+			p.x = clampf(p.x, -16.35, 16.35)
+		if absf(p.z) > GOAL_LINE:
+			return signf(p.z) if absf(p.x) < GOAL_HALF_WIDTH and p.y < GOAL_HEIGHT else 0.0
+	return 0.0
+
+
+func _popup(text: String) -> void:
+	popup_label.text = text
+	popup_seconds = 1.8
+
+
+func _update_stats(delta: float) -> void:
+	popup_seconds = maxf(0.0, popup_seconds - delta)
+	popup_label.visible = popup_seconds > 0.0 and not is_over()
+
+
+func _setup_language() -> void:
+	var turkish := Translation.new()
+	turkish.locale = "tr"
+	var words := preload("res://scripts/turkish.gd").WORDS
+	for key in words:
+		turkish.add_message(key, words[key])
+	TranslationServer.add_translation(turkish)
+	TranslationServer.set_locale("tr" if OS.get_locale_language() == "tr" else "en")
+
+
+func _toggle_language(button: Button) -> void:
+	TranslationServer.set_locale("en" if TranslationServer.get_locale().begins_with("tr") else "tr")
+	button.text = "LANGUAGE: ENGLISH"
+	_refresh_menu_text()
+
+
+func _refresh_menu_text() -> void:
+	bot_button.text = tr("BOT   <  %s  >") % tr(LEVELS[level][0])
+	length_button.text = tr("LENGTH   <  %d MIN  >") % int(match_length / 60.0)

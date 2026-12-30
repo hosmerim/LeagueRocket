@@ -1,21 +1,25 @@
 extends RigidBody3D
 
 const BALL_RADIUS := 1.15
+const GRAVITY_SCALE := 0.65 # softer than the cars, easier to follow in the air
+const MAX_SPEED := 40.0
+const MAX_SPIN := 8.0
+const BOUNCE := 0.65
 const ARENA_HALF_WIDTH := 18.0
 const ARENA_HALF_LENGTH := 30.0
 
 
 func _ready() -> void:
 	collision_layer = 2
-	collision_mask = 1
-	mass = 2.0
-	gravity_scale = 1.0
-	linear_damp = 0.025
-	angular_damp = 0.08
+	collision_mask = 1 | 4 # world and cars
+	mass = 0.6
+	gravity_scale = GRAVITY_SCALE
+	linear_damp = 0.08
+	angular_damp = 0.5
 	continuous_cd = true
 	var physics_material := PhysicsMaterial.new()
 	physics_material.friction = 0.38
-	physics_material.bounce = 0.82
+	physics_material.bounce = BOUNCE
 	physics_material_override = physics_material
 
 	var collider := CollisionShape3D.new()
@@ -55,7 +59,33 @@ func _ready() -> void:
 	add_child(stripe)
 
 
-func clamp_speed(max_speed: float = 48.0) -> void:
+func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
+	state.linear_velocity = state.linear_velocity.limit_length(MAX_SPEED)
+	state.angular_velocity = state.angular_velocity.limit_length(MAX_SPIN)
+	_keep_inside(state)
+
+
+# A car can't be stopped by the ball, so make sure it can't squeeze it through a wall.
+func _keep_inside(state: PhysicsDirectBodyState3D) -> void:
+	var at := state.transform.origin
+	var safe := at
+	var max_x := ARENA_HALF_WIDTH - 0.5 - BALL_RADIUS + 0.25
+	var max_z := ARENA_HALF_LENGTH - 0.5 - BALL_RADIUS + 0.25
+	safe.x = clampf(at.x, -max_x, max_x)
+	safe.y = maxf(at.y, BALL_RADIUS - 0.25)
+	if absf(at.x) > 6.0 or at.y > 6.5: # not the goal mouth
+		safe.z = clampf(at.z, -max_z, max_z)
+	if safe == at:
+		return
+	var velocity := state.linear_velocity
+	for axis in 3:
+		if safe[axis] != at[axis] and velocity[axis] * (at[axis] - safe[axis]) > 0.0:
+			velocity[axis] = 0.0
+	state.linear_velocity = velocity
+	state.transform.origin = safe
+
+
+func clamp_speed(max_speed: float = MAX_SPEED) -> void:
 	if linear_velocity.length() > max_speed:
 		linear_velocity = linear_velocity.normalized() * max_speed
 

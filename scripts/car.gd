@@ -5,6 +5,8 @@ const BOOST_SPEED := 39.0
 const ACCELERATION := 31.0
 const TURN_RATE := 2.35
 const GRAVITY := 24.0
+const HIT_MARGIN := 0.25 # hit just before the bodies touch
+const BALL_RADIUS := 1.15
 const FENNEC_SCENE: PackedScene = preload("res://fennec.glb")
 
 @export var bot_controlled := false
@@ -94,9 +96,8 @@ func _physics_process(delta: float) -> void:
 	if boosting and boost > 0.0:
 		boost = maxf(0.0, boost - 34.0 * delta)
 
-	var incoming_velocity := velocity
 	move_and_slide()
-	_resolve_ball_collision(incoming_velocity)
+	_hit_ball()
 	var flame := visual_root.get_node_or_null("BoostFlame") as MeshInstance3D
 	if flame:
 		flame.visible = boosting and boost > 0.0 and not kickoff_locked
@@ -112,51 +113,39 @@ func _input(event: InputEvent) -> void:
 		jump_requested = true
 
 
-func _resolve_ball_collision(incoming_velocity: Vector3) -> void:
-	for index in get_slide_collision_count():
-		var collision := get_slide_collision(index)
-		var hit := collision.get_collider()
-		if not hit is RigidBody3D or not hit.is_in_group("soccer_ball"):
-			continue
-		var hit_body := hit as RigidBody3D
-		if ball_hit_cooldown <= 0.0:
-			var incoming_horizontal := Vector3(incoming_velocity.x, 0.0, incoming_velocity.z)
-			var hit_direction := incoming_horizontal.normalized()
-			if hit_direction.length_squared() < 0.01:
-				var forward := -global_transform.basis.z
-				hit_direction = Vector3(forward.x, 0.0, forward.z).normalized()
-			var hit_strength := 4.0 + minf(incoming_horizontal.length(), BOOST_SPEED) * 0.55
-			var vertical_impulse := 1.25
-			if collision.get_normal().y > 0.5:
-				# Hit with the underside: push the ball away and down.
-				hit_direction = (-collision.get_normal()).normalized()
-				vertical_impulse = 0.0
-			var pinch_normal: Vector3 = hit_body.pinch_surface_normal()
-			if pinch_normal != Vector3.ZERO:
-				hit_strength = 10.0 + minf(incoming_horizontal.length(), BOOST_SPEED) * 1.05
-				if pinch_normal.y > 0.5:
-					hit_direction = (hit_direction + Vector3.UP * 0.7).normalized()
-					vertical_impulse = 0.0
-				else:
-					var wall_tangent := hit_direction.slide(pinch_normal)
-					if wall_tangent.length_squared() < 0.05:
-						wall_tangent = Vector3(-hit_direction.z, 0.0, hit_direction.x)
-					hit_direction = (wall_tangent.normalized() + pinch_normal * 0.2).normalized()
-					vertical_impulse = 1.8
-			hit_body.apply_central_impulse(hit_direction * hit_strength + Vector3.UP * vertical_impulse)
-			ball_hit_cooldown = 0.18
-			ball_hit.emit(incoming_horizontal.length())
-		var horizontal_normal := Vector3(collision.get_normal().x, 0.0, collision.get_normal().z).normalized()
-		var approach_speed := incoming_velocity.dot(horizontal_normal)
-		var no_bounce_velocity := incoming_velocity
-		if approach_speed < 0.0:
-			no_bounce_velocity -= horizontal_normal * approach_speed
-		# The ball must never launch the car upwards.
-		no_bounce_velocity.y = minf(incoming_velocity.y, 0.0) if collision.get_normal().y > 0.3 else incoming_velocity.y
-		if collision.get_normal().y > 0.7:
-			no_bounce_velocity += horizontal_normal * 5.0 # slide off the top
-		velocity = no_bounce_velocity
-		break
+# The car never collides with the ball: it only senses it, so nothing can slow it down.
+# The ball still collides with the car (see ball.gd) and is the only one that reacts.
+func _hit_ball() -> void:
+	if ball == null or ball.freeze:
+		return
+	# Closest point of the car's hitbox to the ball centre.
+	var local := to_local(ball.global_position)
+	var closest := Vector3(clampf(local.x, -0.975, 0.975), clampf(local.y, 0.0, 1.05), clampf(local.z, -1.475, 1.475))
+	if local.distance_to(closest) > BALL_RADIUS + HIT_MARGIN:
+		return
+	# Own hit rule: direction mixes "car centre to ball centre" with the car's nose.
+	var centre := global_position + Vector3.UP * 0.525
+	var to_ball := (ball.global_position - centre).normalized()
+	var closing := (velocity - ball.linear_velocity).dot(to_ball)
+	if ball_hit_cooldown > 0.0 or closing <= 0.5:
+		return
+	var forward := -global_transform.basis.z
+	var car_speed := Vector2(velocity.x, velocity.z).length()
+	var direction := (to_ball * 0.65 + forward * 0.35).normalized()
+	# Never drive the ball into a wall or the floor it is resting against.
+	var pinch: Vector3 = ball.pinch_surface_normal()
+	if pinch != Vector3.ZERO and direction.dot(pinch) < 0.0:
+		direction = (direction.slide(pinch) + pinch * 0.2).normalized()
+	var strength := 5.0 + car_speed * 0.95
+	var change := direction * maxf(0.0, strength - ball.linear_velocity.dot(direction))
+	if to_ball.y > -0.3:
+		change.y += 2.0 + car_speed * 0.12 # lift, so a fast hit feels like a shot
+	# Squeezed against a wall: pop the ball up so the car can pass underneath.
+	if pinch != Vector3.ZERO and pinch.y == 0.0 and velocity.dot(pinch) < -1.0:
+		change.y = maxf(change.y, 6.0 + car_speed * 0.25 - ball.linear_velocity.y)
+	ball.apply_central_impulse(change * ball.mass)
+	ball_hit_cooldown = 0.08
+	ball_hit.emit(car_speed)
 
 
 func reset_car() -> void:
@@ -209,7 +198,7 @@ func _update_bot() -> void:
 
 func _build_car() -> void:
 	collision_layer = 4
-	collision_mask = 3
+	collision_mask = 1 # world only; the ball (layer 2) is left out on purpose
 	safe_margin = 0.06
 	# Never treat the ball as ground, and never inherit its velocity.
 	platform_floor_layers = 1
