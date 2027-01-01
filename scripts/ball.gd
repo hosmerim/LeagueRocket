@@ -7,6 +7,17 @@ const MAX_SPIN := 8.0
 const BOUNCE := 0.65
 const ARENA_HALF_WIDTH := 18.0
 const ARENA_HALF_LENGTH := 30.0
+const HIT_WINDOW := 0.04
+const NEUTRAL_HIT_LIMIT := 1.25
+const NEUTRAL_POP := 1.2
+const CAR_RECOIL := 1.25
+
+var pending_hits: Array[Dictionary] = []
+var window_hits: Array[Dictionary] = []
+var hit_window_active := false
+var hit_window_elapsed := 0.0
+var applied_hit_delta := Vector3.ZERO
+var recoil_applied := false
 
 
 func _ready() -> void:
@@ -60,9 +71,97 @@ func _ready() -> void:
 
 
 func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
+	_apply_pending_hits(state)
 	state.linear_velocity = state.linear_velocity.limit_length(MAX_SPEED)
 	state.angular_velocity = state.angular_velocity.limit_length(MAX_SPIN)
 	_keep_inside(state)
+
+
+func queue_hit(change: Vector3, car: CharacterBody3D, impact: Vector3, weight: float = 1.0) -> void:
+	if change.length_squared() <= 0.0001:
+		return
+	pending_hits.append({"change": change, "car": car, "impact": impact, "weight": maxf(weight, 0.01)})
+
+
+func clear_pending_hits() -> void:
+	pending_hits.clear()
+	_close_hit_window()
+
+
+func _apply_pending_hits(state: PhysicsDirectBodyState3D) -> void:
+	if hit_window_active and hit_window_elapsed > HIT_WINDOW:
+		_close_hit_window()
+	if not pending_hits.is_empty():
+		if not hit_window_active:
+			hit_window_active = true
+			hit_window_elapsed = 0.0
+			window_hits.clear()
+			applied_hit_delta = Vector3.ZERO
+			recoil_applied = false
+		window_hits.append_array(pending_hits)
+		pending_hits.clear()
+		window_hits.sort_custom(_hit_before)
+		var combined := _combined_hit_change()
+		var neutral := _is_neutral_50_50(combined)
+		var target_change := Vector3.UP * NEUTRAL_POP if neutral else combined
+		state.linear_velocity += target_change - applied_hit_delta
+		applied_hit_delta = target_change
+		if neutral and not recoil_applied:
+			_apply_symmetric_recoil()
+			recoil_applied = true
+	elif hit_window_active:
+		hit_window_elapsed += state.step
+		if hit_window_elapsed > HIT_WINDOW:
+			_close_hit_window()
+
+
+func _hit_before(first: Dictionary, second: Dictionary) -> bool:
+	var a: Vector3 = first["change"]
+	var b: Vector3 = second["change"]
+	if not is_equal_approx(a.x, b.x):
+		return a.x < b.x
+	if not is_equal_approx(a.y, b.y):
+		return a.y < b.y
+	if not is_equal_approx(a.z, b.z):
+		return a.z < b.z
+	return float(first["weight"]) < float(second["weight"])
+
+
+func _combined_hit_change() -> Vector3:
+	var total := Vector3.ZERO
+	for hit in window_hits:
+		var weight: float = hit["weight"]
+		total += (hit["change"] as Vector3) * weight
+	return total
+
+
+func _is_neutral_50_50(combined: Vector3) -> bool:
+	if window_hits.size() < 2 or combined.length() > NEUTRAL_HIT_LIMIT:
+		return false
+	var first: Vector3 = window_hits[0]["impact"]
+	var second: Vector3 = window_hits[1]["impact"]
+	return first.dot(second) < -0.75
+
+
+func _apply_symmetric_recoil() -> void:
+	if window_hits.size() < 2:
+		return
+	var first_car := window_hits[0]["car"] as CharacterBody3D
+	var second_car := window_hits[1]["car"] as CharacterBody3D
+	if not is_instance_valid(first_car) or not is_instance_valid(second_car) or first_car == second_car:
+		return
+	var first_impact: Vector3 = window_hits[0]["impact"]
+	var second_impact: Vector3 = window_hits[1]["impact"]
+	first_car.velocity -= first_impact.normalized() * CAR_RECOIL
+	second_car.velocity -= second_impact.normalized() * CAR_RECOIL
+
+
+func _close_hit_window() -> void:
+	hit_window_active = false
+	hit_window_elapsed = 0.0
+	window_hits.clear()
+	applied_hit_delta = Vector3.ZERO
+	recoil_applied = false
 
 
 # A car can't be stopped by the ball, so make sure it can't squeeze it through a wall.

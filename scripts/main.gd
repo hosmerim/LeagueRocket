@@ -32,6 +32,8 @@ var timer_label: Label
 var status_label: Label
 var boost_gauge: Control
 var end_layer: CanvasLayer
+var pause_layer: CanvasLayer
+var pause_resume_button: Button
 var end_title: Label
 var end_score: Label
 var end_stats: Label
@@ -40,6 +42,9 @@ var speed_label: Label
 var hud_layer: CanvasLayer
 var kickoff_seconds := 0.0
 var game_started := false
+var tutorial_mode := false
+var tutorial_step := 0
+var active_input_device := "keyboard"
 var menu_layer: CanvasLayer
 var loading_layer: CanvasLayer
 var instructions_label: Label
@@ -49,6 +54,23 @@ var garage_label: Label
 var paint_picker: ColorPickerButton
 var stadium_time := 0.0
 const LEVELS := [["ROOKIE", 0.7, 0.0], ["PRO", 0.9, 0.3], ["ALL-STAR", 1.05, 0.45]]
+const TUTORIAL_ENGLISH := {
+	"TUTORIAL": "TUTORIAL",
+	"KEYBOARD": "KEYBOARD",
+	"CONTROLLER": "CONTROLLER",
+	"TUTORIAL_STEP_1_KEYBOARD": "Drive with W / S and steer with A / D.",
+	"TUTORIAL_STEP_2_KEYBOARD": "Hold SHIFT while driving forward to boost.",
+	"TUTORIAL_STEP_3_KEYBOARD": "Press SPACE to jump. Press it again in the air to dodge.",
+	"TUTORIAL_STEP_4_KEYBOARD": "Drive into the ball to hit it.",
+	"TUTORIAL_STEP_1_GAMEPAD": "Drive and steer with the left stick.",
+	"TUTORIAL_STEP_2_GAMEPAD": "Hold %s while driving forward to boost.",
+	"TUTORIAL_STEP_3_GAMEPAD": "Press %s to jump. Press it again in the air to dodge.",
+	"TUTORIAL_STEP_4_GAMEPAD": "Drive into the ball to hit it.",
+	"TUTORIAL_STEP_COUNT": "STEP %d / %d",
+	"TUTORIAL_COMPLETE": "COMPLETE • Free play is yours.",
+	"TUTORIAL_COMPLETE_INSTRUCTION": "Nice shot! You finished the tutorial. Keep practicing!",
+	"EXIT_TUTORIAL": "EXIT TUTORIAL"
+}
 var level := 1
 var match_length := 180.0
 var sfx: Node
@@ -60,6 +82,73 @@ var last_count := 0
 var marker: MeshInstance3D
 var boost_orbs: Array[Node3D] = []
 var world_scoreboards: Array[Label3D] = []
+var settings_root: Control
+var settings_title: Label
+var settings_language_heading: Label
+var settings_controller_heading: Label
+var controller_status_label: Label
+var controller_help_label: Label
+var deadzone_label: Label
+var english_button: Button
+var turkish_button: Button
+var fullscreen_button: Button
+var deadzone_slider: HSlider
+var preferred_language := ""
+var fullscreen_enabled := false
+var controller_deadzone := 0.2
+var settings_button: Button
+var garage_menu_button: Button
+var help_menu_button: Button
+var play_menu_button: Button
+var quit_menu_button: Button
+var garage_heading: Label
+var help_content: Label
+var garage_back_button: Button
+var help_back_button: Button
+var settings_back_button: Button
+var tutorial_layer: CanvasLayer
+var tutorial_title: Label
+var tutorial_instruction: Label
+var tutorial_progress: Label
+var tutorial_exit_button: Button
+var lobby_relay: Node
+var play_modes_root: Control
+var private_match_root: Control
+var lobby_code_label: Label
+var lobby_status_label: Label
+var lobby_join_field: LineEdit
+var lobby_join_button: Button
+var lobby_start_button: Button
+var lobby_player_count := 1
+var private_lobby_host := false
+var lan_mode := false
+var lan_host := false
+var lan_ip_field: LineEdit
+var lan_status_label: Label
+var lan_peer: ENetMultiplayerPeer
+var queue_button: Button
+var queue_status_label: Label
+var peer_left_layer: CanvasLayer
+var peer_left_message: Label
+var queue_active := false
+var multiplayer_mode := false
+var multiplayer_host := false
+var multiplayer_sync_elapsed := 0.0
+var multiplayer_snapshot_sequence := 0
+var last_remote_snapshot_sequence := -1
+var remote_car_position := Vector3.ZERO
+var remote_car_yaw := 0.0
+var remote_car_velocity := Vector3.ZERO
+var remote_ball_position := Vector3.ZERO
+var remote_ball_velocity := Vector3.ZERO
+var remote_ball_angular_velocity := Vector3.ZERO
+var remote_ball_snapshot_valid := false
+var remote_ball_hard_snap := false
+var pending_lobby_action := ""
+var pending_lobby_code := ""
+var multiplayer_player_paint := Color.WHITE
+var next_remote_hit_id := 1
+var processed_remote_hit_ids: Dictionary = {}
 
 var turf_material: StandardMaterial3D
 var wall_material: StandardMaterial3D
@@ -69,13 +158,35 @@ var line_material: StandardMaterial3D
 
 
 func _ready() -> void:
+	_load_settings()
+	_setup_input_map()
+	Input.joy_connection_changed.connect(_on_joy_connection_changed)
+	multiplayer.peer_connected.connect(_on_lan_peer_connected)
+	multiplayer.peer_disconnected.connect(_on_lan_peer_disconnected)
+	multiplayer.connected_to_server.connect(_on_lan_connected_to_server)
+	multiplayer.connection_failed.connect(_on_lan_connection_failed)
+	active_input_device = "gamepad" if not Input.get_connected_joypads().is_empty() else "keyboard"
 	_setup_language()
+	_apply_fullscreen()
 	_build_loading_screen()
 	_build_materials()
 	_build_world()
 	_build_arena()
 	_build_players()
 	_build_hud()
+	lobby_relay = preload("res://scripts/lobby_relay.gd").new()
+	lobby_relay.name = "LobbyRelay"
+	lobby_relay.lobby_created.connect(_on_lobby_created)
+	lobby_relay.lobby_joined.connect(_on_lobby_joined)
+	lobby_relay.lobby_updated.connect(_on_lobby_updated)
+	lobby_relay.lobby_error.connect(_on_lobby_error)
+	lobby_relay.relay_connected.connect(_on_relay_connected)
+	lobby_relay.match_started.connect(_on_private_match_started)
+	lobby_relay.peer_state_received.connect(_on_peer_state_received)
+	lobby_relay.peer_left.connect(_on_peer_left)
+	lobby_relay.match_event_received.connect(_on_authoritative_match_event)
+	lobby_relay.remote_ball_hit_requested.connect(_on_remote_ball_hit_requested)
+	add_child(lobby_relay)
 	sfx = preload("res://scripts/sfx.gd").new()
 	add_child(sfx)
 	var hotkeys := preload("res://scripts/hotkeys.gd").new()
@@ -84,6 +195,7 @@ func _ready() -> void:
 	add_child(hotkeys)
 	for car in [player, opponent]:
 		car.ball_hit.connect(_on_ball_hit.bind(0 if car == player else 1))
+		car.ball_hit_requested.connect(_on_ball_hit_requested.bind(car))
 	marker = MeshInstance3D.new()
 	var marker_ring := TorusMesh.new()
 	marker_ring.inner_radius = 0.9
@@ -93,6 +205,8 @@ func _ready() -> void:
 	add_child(marker)
 	_build_main_menu()
 	_build_end_menu()
+	_build_pause_menu()
+	_build_peer_left_dialog()
 	_reset_kickoff()
 	hud_layer.hide()
 	menu_layer.hide()
@@ -147,7 +261,20 @@ func _finish_loading_screen() -> void:
 
 
 func _process(delta: float) -> void:
-	if game_started and match_seconds > 0.0 and kickoff_seconds <= 0.0 and not celebrating:
+	if multiplayer_mode and game_started:
+		multiplayer_sync_elapsed += delta
+		if multiplayer_sync_elapsed >= 1.0 / 30.0:
+			multiplayer_sync_elapsed = fmod(multiplayer_sync_elapsed, 1.0 / 30.0)
+			_send_multiplayer_state()
+		opponent.global_position = opponent.global_position.lerp(remote_car_position, 1.0 - exp(-18.0 * delta))
+		opponent.rotation.y = lerp_angle(opponent.rotation.y, remote_car_yaw, 1.0 - exp(-18.0 * delta))
+	if game_started and Input.is_action_just_pressed("ball_camera"):
+		ball_cam = not ball_cam
+	if tutorial_mode:
+		_update_tutorial()
+	if settings_root != null and settings_root.visible:
+		controller_status_label.text = tr("CONTROLLER CONNECTED") if not Input.get_connected_joypads().is_empty() else tr("NO CONTROLLER DETECTED")
+	if game_started and not tutorial_mode and (not multiplayer_mode or multiplayer_host) and match_seconds > 0.0 and kickoff_seconds <= 0.0 and not celebrating:
 		match_seconds = maxf(0.0, match_seconds - delta)
 	if message_seconds > 0.0:
 		message_seconds -= delta
@@ -157,7 +284,7 @@ func _process(delta: float) -> void:
 		status_label.text = tr("KICKOFF  •  %d") % ceili(kickoff_seconds)
 	elif status_label.text.begins_with(tr("KICKOFF  •  %d").get_slice(" ", 0)):
 		status_label.text = ""
-	if game_started and match_seconds <= 0.0 and score_blue == score_orange and not overtime and not celebrating:
+	if game_started and not tutorial_mode and (not multiplayer_mode or multiplayer_host) and match_seconds <= 0.0 and score_blue == score_orange and not overtime and not celebrating:
 		overtime = true
 		_reset_kickoff()
 	var count := ceili(kickoff_seconds) if game_started else 0
@@ -213,7 +340,7 @@ func _process(delta: float) -> void:
 		speed_label.text = tr("%03d KM/H") % int(Vector2(player.velocity.x, player.velocity.z).length() * 5.0)
 	for board in world_scoreboards:
 		board.text = tr("LEAGUE ROCKET\nBLUE  %d  :  %d  ORANGE") % [score_blue, score_orange]
-	var finished := game_started and is_over() and not celebrating
+	var finished := game_started and not tutorial_mode and is_over() and not celebrating
 	if finished and not end_layer.visible:
 		_fill_end_menu()
 	end_layer.visible = finished
@@ -226,6 +353,15 @@ func _physics_process(delta: float) -> void:
 			player.kickoff_locked = true
 		if opponent != null:
 			opponent.kickoff_locked = true
+		return
+	if multiplayer_mode and not multiplayer_host:
+		player.kickoff_locked = kickoff_seconds > 0.0
+		_reconcile_predicted_ball()
+		ball.clamp_speed()
+		return
+	if tutorial_mode:
+		player.kickoff_locked = false
+		opponent.kickoff_locked = true
 		return
 	kickoff_seconds = maxf(0.0, kickoff_seconds - delta)
 	if player != null:
@@ -695,8 +831,6 @@ func _build_hud() -> void:
 	status_label.add_theme_constant_override("shadow_offset_x", 2)
 	status_label.add_theme_constant_override("shadow_offset_y", 2)
 
-	var controls := _label(canvas, "W / S  DRIVE     A / D  STEER     SPACE  JUMP  •  SPACE AGAIN  DODGE     SHIFT BOOST   CTRL SLIDE   C CAM", Vector2(260, 674), Vector2(800, 28), 14, Color(0.72, 0.82, 0.92), HORIZONTAL_ALIGNMENT_CENTER)
-	controls.add_theme_font_size_override("font_size", 13)
 	popup_label = _label(canvas, "", Vector2(240, 210), Vector2(800, 70), 26, Color(1.0, 0.88, 0.3), HORIZONTAL_ALIGNMENT_CENTER)
 	speed_label = _label(canvas, "000 KM/H", Vector2(32, 622), Vector2(170, 30), 19, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
 	boost_gauge = preload("res://scripts/boost_gauge.gd").new()
@@ -733,22 +867,24 @@ func _build_main_menu() -> void:
 	var garage := _menu_page(root)
 	var help := _menu_page(root)
 
-	var play := _menu_button(home, "PLAY MATCH", true)
-	play.pressed.connect(_start_match)
+	play_menu_button = _menu_button(home, "PLAY MATCH", true)
+	play_menu_button.pressed.connect(_show_play_modes)
 	var bot := _menu_button(home, "BOT")
 	bot_button = bot
 	bot.pressed.connect(_cycle_level.bind(bot))
 	var length := _menu_button(home, "LENGTH")
 	length_button = length
 	length.pressed.connect(_cycle_length.bind(length))
-	_menu_button(home, "GARAGE").pressed.connect(_show_page.bind(garage, [home, garage, help]))
-	_menu_button(home, "HOW TO PLAY").pressed.connect(_show_page.bind(help, [home, garage, help]))
-	var language := _menu_button(home, "LANGUAGE: ENGLISH")
-	language.pressed.connect(_toggle_language.bind(language))
-	_refresh_menu_text()
-	_menu_button(home, "QUIT").pressed.connect(get_tree().quit)
+	garage_menu_button = _menu_button(home, "GARAGE")
+	garage_menu_button.pressed.connect(_show_page.bind(garage, [home, garage, help]))
+	help_menu_button = _menu_button(home, "HOW TO PLAY")
+	help_menu_button.pressed.connect(_start_tutorial)
+	settings_button = _menu_button(home, "SETTINGS")
+	settings_button.pressed.connect(_show_settings)
+	quit_menu_button = _menu_button(home, "QUIT")
+	quit_menu_button.pressed.connect(get_tree().quit)
 
-	_label(garage, "PAINT YOUR CAR", Vector2.ZERO, Vector2(380, 30), 20, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
+	garage_heading = _label(garage, "PAINT YOUR CAR", Vector2.ZERO, Vector2(380, 30), 20, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
 	var grid := GridContainer.new()
 	grid.columns = 4
 	grid.add_theme_constant_override("h_separation", 12)
@@ -772,20 +908,103 @@ func _build_main_menu() -> void:
 	paint_picker.color = player.paint
 	paint_picker.color_changed.connect(_on_paint_changed)
 	garage.add_child(paint_picker)
-	_menu_button(garage, "BACK").pressed.connect(_show_page.bind(home, [home, garage, help]))
+	garage_back_button = _menu_button(garage, "BACK")
+	garage_back_button.pressed.connect(_show_page.bind(home, [home, garage, help]))
 
-	_label(help, "W / S   Drive and reverse\nA / D   Steer\nSPACE   Jump, press again to dodge\nSHIFT   Boost\nCTRL   Powerslide\nC   Ball cam\nESC   Pause\nR   Rematch after full time\n\nScore in the orange goal!", Vector2.ZERO, Vector2(380, 290), 19, Color(0.82, 0.9, 0.98), HORIZONTAL_ALIGNMENT_LEFT)
-	_menu_button(help, "BACK").pressed.connect(_show_page.bind(home, [home, garage, help]))
+	help_content = _label(help, "W / S   Drive and reverse\nA / D   Steer\nSPACE   Jump, press again to dodge\nSHIFT   Boost\nCTRL   Powerslide\nC   Ball cam\nESC   Pause\nR   Rematch after full time\n\nScore in the orange goal!", Vector2.ZERO, Vector2(380, 290), 19, Color(0.82, 0.9, 0.98), HORIZONTAL_ALIGNMENT_LEFT)
+	help_back_button = _menu_button(help, "BACK")
+	help_back_button.pressed.connect(_show_page.bind(home, [home, garage, help]))
+	_build_settings_page(root, home)
+	_build_play_modes(root, home)
+	_build_tutorial_overlay()
 
 	player.visual_root.scale = Vector3.ONE * 2.5
 	player.set_physics_process(false)
 	opponent.set_physics_process(false)
 	menu_pages = [home, garage, help]
+	_refresh_menu_text()
 	_show_page(home, menu_pages)
 	# The menu appears after loading, so focus the first button then.
 	menu_layer.visibility_changed.connect(func():
 		if menu_layer.visible:
-			play.grab_focus())
+			play_menu_button.grab_focus())
+
+
+func _build_settings_page(parent: Control, home: Control) -> void:
+	settings_root = Control.new()
+	settings_root.name = "SettingsPage"
+	settings_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	settings_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	settings_root.visible = false
+	parent.add_child(settings_root)
+	var shade := ColorRect.new()
+	shade.color = Color(0.005, 0.015, 0.04, 0.42)
+	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	settings_root.add_child(shade)
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	settings_root.add_child(center)
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(700.0, 590.0)
+	var panel_style := StyleBoxFlat.new()
+	panel_style.bg_color = Color(0.025, 0.065, 0.12, 0.98)
+	panel_style.border_color = Color(0.12, 0.55, 0.88, 0.85)
+	panel_style.set_border_width_all(2)
+	panel_style.set_corner_radius_all(14)
+	panel_style.content_margin_left = 38.0
+	panel_style.content_margin_right = 38.0
+	panel_style.content_margin_top = 28.0
+	panel_style.content_margin_bottom = 28.0
+	panel.add_theme_stylebox_override("panel", panel_style)
+	center.add_child(panel)
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 18)
+	panel.add_child(column)
+	settings_title = _label(column, "SETTINGS", Vector2.ZERO, Vector2(680.0, 54.0), 38, Color(0.55, 0.88, 1.0), HORIZONTAL_ALIGNMENT_LEFT)
+	settings_language_heading = _label(column, "LANGUAGE", Vector2.ZERO, Vector2(680.0, 30.0), 20, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
+	var language_row := HBoxContainer.new()
+	language_row.add_theme_constant_override("separation", 12)
+	column.add_child(language_row)
+	english_button = _menu_button(language_row, "ENGLISH")
+	english_button.custom_minimum_size = Vector2(220.0, 48.0)
+	english_button.pressed.connect(_set_language.bind("en"))
+	turkish_button = _menu_button(language_row, "TURKISH")
+	turkish_button.custom_minimum_size = Vector2(220.0, 48.0)
+	turkish_button.pressed.connect(_set_language.bind("tr"))
+	fullscreen_button = _menu_button(column, "FULLSCREEN")
+	fullscreen_button.custom_minimum_size = Vector2(452.0, 48.0)
+	fullscreen_button.pressed.connect(_toggle_fullscreen)
+	var deadzone_row := HBoxContainer.new()
+	deadzone_row.add_theme_constant_override("separation", 18)
+	column.add_child(deadzone_row)
+	deadzone_label = _label(deadzone_row, "STICK DEADZONE: 20%", Vector2.ZERO, Vector2(270.0, 34.0), 17, Color(0.82, 0.9, 0.98), HORIZONTAL_ALIGNMENT_LEFT)
+	deadzone_slider = HSlider.new()
+	deadzone_slider.min_value = 0.05
+	deadzone_slider.max_value = 0.5
+	deadzone_slider.step = 0.01
+	deadzone_slider.value = controller_deadzone
+	deadzone_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	deadzone_slider.custom_minimum_size = Vector2(320.0, 30.0)
+	deadzone_slider.value_changed.connect(_set_controller_deadzone)
+	deadzone_row.add_child(deadzone_slider)
+	settings_controller_heading = _label(column, "CONTROLLER", Vector2.ZERO, Vector2(680.0, 30.0), 20, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
+	controller_status_label = _label(column, "NO CONTROLLER DETECTED", Vector2.ZERO, Vector2(680.0, 26.0), 16, Color(0.4, 0.85, 1.0), HORIZONTAL_ALIGNMENT_LEFT)
+	controller_help_label = _label(column, "LEFT STICK DRIVE/STEER  •  A JUMP  •  B BOOST  •  X POWERSLIDE  •  Y BALL CAM  •  START PAUSE", Vector2.ZERO, Vector2(680.0, 48.0), 15, Color(0.75, 0.84, 0.94), HORIZONTAL_ALIGNMENT_LEFT)
+	controller_help_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	settings_back_button = _menu_button(column, "BACK")
+	settings_back_button.custom_minimum_size = Vector2(220.0, 48.0)
+	settings_back_button.pressed.connect(func():
+		settings_root.hide()
+		_show_page(home, menu_pages))
+	_refresh_settings_text()
+
+
+func _show_settings() -> void:
+	for page in menu_pages:
+		page.hide()
+	settings_root.show()
+	_refresh_settings_text()
+	english_button.grab_focus()
 
 
 func _menu_page(root: Control) -> VBoxContainer:
@@ -799,6 +1018,7 @@ func _menu_page(root: Control) -> VBoxContainer:
 
 func _menu_button(page: Control, text: String, primary := false) -> Button:
 	var button := Button.new()
+	button.add_to_group("menu_option_buttons")
 	button.text = text
 	button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	button.custom_minimum_size = Vector2(380, 62 if primary else 48)
@@ -814,6 +1034,20 @@ func _menu_button(page: Control, text: String, primary := false) -> Button:
 		button.add_theme_stylebox_override(state, box)
 	button.mouse_entered.connect(button.grab_focus)
 	page.add_child(button)
+	var action_hint := Label.new()
+	action_hint.name = "ActionHint"
+	action_hint.set_anchors_and_offsets_preset(Control.PRESET_CENTER_RIGHT)
+	action_hint.offset_left = -64.0
+	action_hint.offset_right = -14.0
+	action_hint.offset_top = -12.0
+	action_hint.offset_bottom = 12.0
+	action_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	action_hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	action_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	action_hint.add_theme_font_size_override("font_size", 13)
+	action_hint.add_theme_color_override("font_color", Color(0.65, 0.87, 1.0))
+	action_hint.text = _controller_select_hint()
+	button.add_child(action_hint)
 	return button
 
 
@@ -864,24 +1098,493 @@ func _cycle_level(button: Button) -> void:
 
 
 func _on_ball_hit(speed: float, team: int) -> void:
+	if multiplayer_mode and not multiplayer_host:
+		team = 1 - team
 	last_touch = team
 	pending.append({"team": team, "time": 0.12, "before": _predict_goal()})
 	sfx.play("hit", randf_range(0.85, 1.15))
 	shake = maxf(shake, speed / 120.0)
+	if tutorial_mode and team == 0 and tutorial_step == 3:
+		_advance_tutorial()
 
 
-func _start_match() -> void:
+func _on_ball_hit_requested(speed: float, change: Vector3, impact: Vector3, weight: float, car: CharacterBody3D) -> void:
+	if not multiplayer_mode or multiplayer_host or car != player or kickoff_seconds > 0.0:
+		return
+	var hit := {
+		"id": next_remote_hit_id,
+		"speed": speed,
+		"change": [change.x, change.y, change.z],
+		"impact": [impact.x, impact.y, impact.z],
+		"weight": weight
+	}
+	next_remote_hit_id += 1
+	if lan_mode:
+		rpc_id(1, "_lan_receive_ball_hit", hit)
+	else:
+		lobby_relay.send_ball_hit_request(hit)
+
+
+func _send_multiplayer_state() -> void:
+	if lan_mode:
+		if multiplayer.multiplayer_peer == null or multiplayer.multiplayer_peer.get_connection_status() != MultiplayerPeer.CONNECTION_CONNECTED:
+			return
+	elif lobby_relay == null or not lobby_relay.connected:
+		return
+	multiplayer_snapshot_sequence = (multiplayer_snapshot_sequence + 1) % 65536
+	var state: Array = [
+		multiplayer_snapshot_sequence,
+		player.global_position.x, player.global_position.y, player.global_position.z,
+		player.rotation.y,
+		player.velocity.x, player.velocity.y, player.velocity.z,
+		score_blue, score_orange, last_touch, match_seconds, kickoff_seconds
+	]
+	if multiplayer_host:
+		state.append_array([
+			ball.global_position.x, ball.global_position.y, ball.global_position.z,
+			ball.linear_velocity.x, ball.linear_velocity.y, ball.linear_velocity.z,
+			ball.angular_velocity.x, ball.angular_velocity.y, ball.angular_velocity.z
+		])
+	if lan_mode:
+		rpc("_lan_receive_state", state, multiplayer_host)
+	else:
+		lobby_relay.send_game_state(state)
+
+
+@rpc("any_peer", "call_remote", "unreliable_ordered", 1)
+func _lan_receive_state(state: Array, state_from_host: bool) -> void:
+	_on_peer_state_received(state, state_from_host)
+
+
+@rpc("any_peer", "call_remote", "reliable", 0)
+func _lan_receive_ball_hit(hit: Dictionary) -> void:
+	_on_remote_ball_hit_requested(hit)
+
+
+func _on_remote_ball_hit_requested(hit: Dictionary) -> void:
+	if not multiplayer_mode or not multiplayer_host:
+		return
+	var hit_id := int(hit.get("id", -1))
+	if hit_id >= 0 and processed_remote_hit_ids.has(hit_id):
+		return
+	if kickoff_seconds > 0.0 or celebrating:
+		if hit_id >= 0:
+			processed_remote_hit_ids[hit_id] = true
+		return
+	var raw_change: Variant = hit.get("change", [])
+	var raw_impact: Variant = hit.get("impact", [])
+	if not raw_change is Array or not raw_impact is Array:
+		return
+	var change_values: Array = raw_change
+	var impact_values: Array = raw_impact
+	if change_values.size() != 3 or impact_values.size() != 3:
+		return
+	var change := Vector3(float(change_values[0]), float(change_values[1]), float(change_values[2])).limit_length(24.0)
+	var impact := Vector3(float(impact_values[0]), float(impact_values[1]), float(impact_values[2]))
+	var weight := clampf(float(hit.get("weight", 1.0)), 0.1, 3.0)
+	var speed := clampf(float(hit.get("speed", 0.0)), 0.0, 50.0)
+	ball.queue_hit(change, opponent, impact, weight)
+	_on_ball_hit(speed, 1)
+	if hit_id >= 0:
+		processed_remote_hit_ids[hit_id] = true
+	if processed_remote_hit_ids.size() > 128:
+		processed_remote_hit_ids.erase(processed_remote_hit_ids.keys()[0])
+
+
+func _on_peer_state_received(state: Array, state_from_host: bool) -> void:
+	if not multiplayer_mode or state.size() < 13:
+		return
+	var sequence := int(state[0])
+	if sequence == last_remote_snapshot_sequence or (last_remote_snapshot_sequence >= 0 and not _snapshot_sequence_is_newer(sequence, last_remote_snapshot_sequence)):
+		return
+	last_remote_snapshot_sequence = sequence
+	remote_car_position = Vector3(float(state[1]), float(state[2]), float(state[3]))
+	remote_car_yaw = float(state[4])
+	remote_car_velocity = Vector3(float(state[5]), float(state[6]), float(state[7]))
+	if multiplayer_host:
+		opponent.velocity = remote_car_velocity
+	if not multiplayer_host and state_from_host and state.size() >= 22:
+		remote_ball_position = Vector3(float(state[13]), float(state[14]), float(state[15]))
+		var error := remote_ball_position - ball.global_position
+		if not remote_ball_snapshot_valid or error.length() > 5.0 or (kickoff_seconds <= 0.0 and float(state[12]) > 0.0):
+			remote_ball_hard_snap = true
+		remote_ball_snapshot_valid = true
+		remote_ball_velocity = Vector3(float(state[16]), float(state[17]), float(state[18]))
+		remote_ball_angular_velocity = Vector3(float(state[19]), float(state[20]), float(state[21]))
+	if not multiplayer_host:
+		score_blue = int(state[8])
+		score_orange = int(state[9])
+		match_seconds = float(state[11])
+		var previous_kickoff := kickoff_seconds
+		kickoff_seconds = float(state[12])
+		if previous_kickoff <= 0.0 and kickoff_seconds > 0.0:
+			player.reset_car()
+			_settle_car_on_floor(player)
+		player.kickoff_locked = kickoff_seconds > 0.0
+	last_touch = int(state[10])
+
+
+func _snapshot_sequence_is_newer(candidate: int, previous: int) -> bool:
+	return ((candidate - previous + 65536) % 65536) < 32768
+
+
+func _reconcile_predicted_ball() -> void:
+	if not remote_ball_snapshot_valid:
+		return
+	if remote_ball_hard_snap:
+		ball.global_position = remote_ball_position
+		ball.linear_velocity = remote_ball_velocity
+		ball.angular_velocity = remote_ball_angular_velocity
+		ball.clear_pending_hits()
+		remote_ball_hard_snap = false
+		return
+	var error := remote_ball_position - ball.global_position
+	ball.global_position += error * 0.08
+	ball.linear_velocity = ball.linear_velocity.lerp(remote_ball_velocity, 0.08)
+	ball.angular_velocity = ball.angular_velocity.lerp(remote_ball_angular_velocity, 0.06)
+
+
+func _on_authoritative_match_event(event: Dictionary) -> void:
+	if not multiplayer_mode or multiplayer_host or str(event.get("type", "")) != "goal":
+		return
+	var sign_z := float(event.get("sign_z", 0.0))
+	if is_zero_approx(sign_z):
+		return
+	score_blue = int(event.get("score_blue", score_blue))
+	score_orange = int(event.get("score_orange", score_orange))
+	var scorer_text := "GOAL!  ORANGE SCORES" if sign_z > 0.0 else "GOAL!  BLUE SCORES"
+	status_label.text = tr(scorer_text)
+	message_seconds = 2.4
+	last_touch = -1
+	_play_goal_effect(sign_z)
+	sfx.play("goal")
+	shake = 0.7
+
+
+@rpc("authority", "call_remote", "reliable", 0)
+func _lan_goal_event(event: Dictionary) -> void:
+	_on_authoritative_match_event(event)
+
+
+func _start_match(is_multiplayer: bool = false, is_host: bool = true) -> void:
+	multiplayer_mode = is_multiplayer
+	multiplayer_host = is_host
+	multiplayer_sync_elapsed = 0.0
+	multiplayer_snapshot_sequence = 0
+	last_remote_snapshot_sequence = -1
+	next_remote_hit_id = 1
+	processed_remote_hit_ids.clear()
+	remote_ball_snapshot_valid = false
+	remote_ball_hard_snap = false
+	if multiplayer_mode:
+		multiplayer_player_paint = player.paint
+	tutorial_mode = false
+	tutorial_layer.hide()
 	match_seconds = match_length
 	opponent.skill_speed = LEVELS[level][1]
 	opponent.skill_lead = LEVELS[level][2]
 	game_started = true
 	menu_layer.hide()
 	hud_layer.show()
+	score_label.show()
+	timer_label.show()
 	player.visual_root.scale = Vector3.ONE
-	player.set_physics_process(true)
-	opponent.set_physics_process(true)
+	player.set_physics_process(not multiplayer_mode)
+	player.send_hits_over_network = multiplayer_mode and not multiplayer_host
+	opponent.send_hits_over_network = false
+	if multiplayer_mode:
+		var own_spawn := Vector3(0.0, 0.05, 12.0 if multiplayer_host else -12.0)
+		player.global_position = own_spawn
+		player.rotation.y = 0.0 if multiplayer_host else PI
+		player.spawn_position = own_spawn
+		player.spawn_yaw = player.rotation.y
+		player.velocity = Vector3.ZERO
+		_settle_car_on_floor(player)
+		player.set_paint(Color(0.03, 0.48, 1.0) if multiplayer_host else Color(1.0, 0.27, 0.055))
+		opponent.global_position = Vector3(0.0, 0.05, -12.0 if multiplayer_host else 12.0)
+		opponent.rotation.y = PI if multiplayer_host else 0.0
+		opponent.spawn_position = opponent.global_position
+		opponent.spawn_yaw = opponent.rotation.y
+		opponent.velocity = Vector3.ZERO
+		_settle_car_on_floor(opponent)
+		opponent.set_paint(Color(1.0, 0.27, 0.055) if multiplayer_host else Color(0.03, 0.48, 1.0))
+		opponent.bot_controlled = false
+		opponent.visible = true
+		opponent.collision_layer = 4
+		opponent.collision_mask = 1 | 4
+		opponent.set_physics_process(false)
+		remote_car_position = opponent.global_position
+		remote_car_yaw = opponent.rotation.y
+	else:
+		opponent.bot_controlled = true
+		opponent.visible = true
+		opponent.collision_layer = 4
+		opponent.collision_mask = 1 | 4
+		opponent.set_physics_process(true)
 	ball.freeze = false
+	ball.collision_layer = 0 if multiplayer_mode and not multiplayer_host else 2
+	ball.collision_mask = 1 # world only; validated car hits use the batched hit path
 	_reset_kickoff()
+	player.velocity = Vector3.ZERO
+	opponent.velocity = Vector3.ZERO
+	_settle_car_on_floor(player)
+	_settle_car_on_floor(opponent)
+	if multiplayer_mode:
+		await get_tree().physics_frame
+		player.velocity = Vector3.ZERO
+		_settle_car_on_floor(player)
+		player.set_physics_process(true)
+
+
+func _settle_car_on_floor(car: CharacterBody3D) -> void:
+	car.global_position.y = maxf(car.global_position.y, 0.05)
+	car.velocity = Vector3.ZERO
+	car.force_update_transform()
+	car.apply_floor_snap()
+
+
+func _build_tutorial_overlay() -> void:
+	tutorial_layer = CanvasLayer.new()
+	tutorial_layer.layer = 12
+	tutorial_layer.visible = false
+	add_child(tutorial_layer)
+	var root := Control.new()
+	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tutorial_layer.add_child(root)
+	var panel := PanelContainer.new()
+	panel.position = Vector2(330.0, 105.0)
+	panel.size = Vector2(620.0, 170.0)
+	var panel_style := StyleBoxFlat.new()
+	panel_style.bg_color = Color(0.015, 0.04, 0.085, 0.9)
+	panel_style.border_color = Color(0.12, 0.55, 0.88, 0.85)
+	panel_style.set_border_width_all(2)
+	panel_style.set_corner_radius_all(12)
+	panel_style.content_margin_left = 22.0
+	panel_style.content_margin_right = 22.0
+	panel_style.content_margin_top = 12.0
+	panel_style.content_margin_bottom = 12.0
+	panel.add_theme_stylebox_override("panel", panel_style)
+	root.add_child(panel)
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 6)
+	panel.add_child(column)
+	tutorial_title = _label(column, "TUTORIAL", Vector2.ZERO, Vector2(570.0, 34.0), 24, Color(0.55, 0.88, 1.0), HORIZONTAL_ALIGNMENT_LEFT)
+	tutorial_instruction = _label(column, "", Vector2.ZERO, Vector2(570.0, 54.0), 17, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
+	tutorial_instruction.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	tutorial_progress = _label(column, "", Vector2.ZERO, Vector2(570.0, 24.0), 13, Color(0.62, 0.78, 0.92), HORIZONTAL_ALIGNMENT_LEFT)
+	tutorial_exit_button = _menu_button(column, "EXIT TUTORIAL")
+	tutorial_exit_button.custom_minimum_size = Vector2(250.0, 40.0)
+	tutorial_exit_button.pressed.connect(_return_to_menu)
+
+
+func _start_tutorial() -> void:
+	tutorial_mode = true
+	tutorial_step = 0
+	game_started = true
+	menu_layer.hide()
+	end_layer.hide()
+	hud_layer.show()
+	score_label.hide()
+	timer_label.hide()
+	tutorial_layer.show()
+	player.reset_car()
+	player.position = Vector3(0.0, 0.0, 9.0)
+	player.rotation.y = 0.0
+	player.visual_root.scale = Vector3.ONE
+	player.kickoff_locked = false
+	player.set_physics_process(true)
+	opponent.set_physics_process(false)
+	opponent.visible = false
+	opponent.collision_layer = 0
+	opponent.collision_mask = 0
+	ball.freeze = false
+	ball.global_position = Vector3(0.0, BALL_RADIUS + 0.05, 0.0)
+	ball.linear_velocity = Vector3.ZERO
+	ball.angular_velocity = Vector3.ZERO
+	kickoff_seconds = 0.0
+	match_seconds = match_length
+	_refresh_tutorial_text()
+
+
+func _update_tutorial() -> void:
+	if tutorial_step == 0 and (Input.is_action_pressed("drive_forward") or Input.is_action_pressed("drive_reverse")):
+		_advance_tutorial()
+	elif tutorial_step == 1 and Input.is_action_pressed("boost"):
+		_advance_tutorial()
+	elif tutorial_step == 2 and Input.is_action_just_pressed("jump"):
+		_advance_tutorial()
+
+
+func _advance_tutorial() -> void:
+	tutorial_step = mini(tutorial_step + 1, 4)
+	_refresh_tutorial_text()
+
+
+func _refresh_tutorial_text() -> void:
+	if tutorial_title == null:
+		return
+	var device_name := "CONTROLLER" if active_input_device == "gamepad" else "KEYBOARD"
+	tutorial_title.text = _tutorial_text("TUTORIAL") + "  •  " + _tutorial_text(device_name)
+	var progress_text: String
+	if tutorial_step >= 4:
+		tutorial_instruction.text = _tutorial_text("TUTORIAL_COMPLETE_INSTRUCTION")
+		progress_text = _tutorial_text("TUTORIAL_COMPLETE")
+	else:
+		var step_key := "TUTORIAL_STEP_%d_%s" % [tutorial_step + 1, "GAMEPAD" if active_input_device == "gamepad" else "KEYBOARD"]
+		tutorial_instruction.text = _tutorial_text(step_key)
+		if active_input_device == "gamepad" and tutorial_step == 1:
+			tutorial_instruction.text %= _tutorial_face_button("boost")
+		elif active_input_device == "gamepad" and tutorial_step == 2:
+			tutorial_instruction.text %= _tutorial_face_button("jump")
+		progress_text = _tutorial_text("TUTORIAL_STEP_COUNT") % [tutorial_step + 1, 4]
+	tutorial_progress.text = progress_text
+	tutorial_exit_button.text = _tutorial_text("EXIT_TUTORIAL") + "  •  " + _controller_cancel_hint() + " / ESC"
+
+
+func _tutorial_text(key: String) -> String:
+	if TranslationServer.get_locale().begins_with("tr"):
+		return tr(key)
+	return str(TUTORIAL_ENGLISH.get(key, key))
+
+
+func _controller_cancel_hint() -> String:
+	return "BACK"
+
+
+func _tutorial_face_button(action: String) -> String:
+	var devices := Input.get_connected_joypads()
+	var is_playstation := false
+	if not devices.is_empty():
+		var controller_name := Input.get_joy_name(devices[0]).to_lower()
+		is_playstation = "playstation" in controller_name or "dualshock" in controller_name or "dualsense" in controller_name or "sony" in controller_name
+	if action == "jump":
+		return "×" if is_playstation else "A"
+	return "○" if is_playstation else "B"
+
+
+func _build_peer_left_dialog() -> void:
+	peer_left_layer = CanvasLayer.new()
+	peer_left_layer.name = "PeerLeftDialog"
+	peer_left_layer.layer = 25
+	peer_left_layer.process_mode = Node.PROCESS_MODE_ALWAYS
+	peer_left_layer.visible = false
+	add_child(peer_left_layer)
+	var shade := ColorRect.new()
+	shade.color = Color(0.005, 0.015, 0.04, 0.82)
+	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	shade.mouse_filter = Control.MOUSE_FILTER_STOP
+	peer_left_layer.add_child(shade)
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	shade.add_child(center)
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(540.0, 260.0)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.025, 0.065, 0.12, 0.99)
+	style.border_color = Color(1.0, 0.4, 0.25, 0.9)
+	style.set_border_width_all(2)
+	style.set_corner_radius_all(14)
+	style.content_margin_left = 30.0
+	style.content_margin_right = 30.0
+	style.content_margin_top = 26.0
+	style.content_margin_bottom = 26.0
+	panel.add_theme_stylebox_override("panel", style)
+	center.add_child(panel)
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 18)
+	panel.add_child(column)
+	peer_left_message = _label(column, "OTHER PLAYER LEFT", Vector2.ZERO, Vector2(470.0, 70.0), 25, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	var return_button := _menu_button(column, "MAIN MENU", true)
+	return_button.custom_minimum_size = Vector2(470.0, 54.0)
+	return_button.pressed.connect(func():
+		peer_left_layer.hide()
+		_return_to_menu())
+
+
+func _on_peer_left() -> void:
+	if queue_active:
+		_cancel_queue()
+		queue_status_label.text = tr("OPPONENT LEFT — SEARCH AGAIN")
+		return
+	if not multiplayer_mode or not game_started:
+		return
+	game_started = false
+	multiplayer_mode = false
+	player.kickoff_locked = true
+	player.set_physics_process(false)
+	opponent.set_physics_process(false)
+	hud_layer.hide()
+	if pause_layer != null:
+		pause_layer.hide()
+	get_tree().paused = false
+	peer_left_message.text = tr("OTHER PLAYER LEFT")
+	peer_left_layer.show()
+	for child in peer_left_layer.get_children():
+		for nested in child.get_children():
+			for panel_child in nested.get_children():
+				for button in panel_child.get_children():
+					if button is Button:
+						button.grab_focus()
+						return
+
+
+func _build_pause_menu() -> void:
+	pause_layer = CanvasLayer.new()
+	pause_layer.name = "PauseMenu"
+	pause_layer.layer = 20
+	pause_layer.process_mode = Node.PROCESS_MODE_ALWAYS
+	pause_layer.visible = false
+	add_child(pause_layer)
+	var shade := ColorRect.new()
+	shade.color = Color(0.005, 0.015, 0.04, 0.78)
+	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	shade.mouse_filter = Control.MOUSE_FILTER_STOP
+	pause_layer.add_child(shade)
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	shade.add_child(center)
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(480.0, 360.0)
+	var panel_style := StyleBoxFlat.new()
+	panel_style.bg_color = Color(0.025, 0.065, 0.12, 0.99)
+	panel_style.border_color = Color(0.12, 0.55, 0.88, 0.9)
+	panel_style.set_border_width_all(2)
+	panel_style.set_corner_radius_all(14)
+	panel_style.content_margin_left = 34.0
+	panel_style.content_margin_right = 34.0
+	panel_style.content_margin_top = 28.0
+	panel_style.content_margin_bottom = 28.0
+	panel.add_theme_stylebox_override("panel", panel_style)
+	center.add_child(panel)
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 14)
+	panel.add_child(column)
+	_label(column, "PAUSED", Vector2.ZERO, Vector2(400.0, 58.0), 38, Color(0.55, 0.88, 1.0), HORIZONTAL_ALIGNMENT_CENTER)
+	pause_resume_button = _menu_button(column, "RESUME", true)
+	pause_resume_button.pressed.connect(resume_game)
+	var main_menu_button := _menu_button(column, "MAIN MENU")
+	main_menu_button.pressed.connect(_return_to_menu)
+	var quit_button := _menu_button(column, "QUIT GAME")
+	quit_button.pressed.connect(get_tree().quit)
+
+
+func toggle_pause_menu() -> void:
+	if pause_layer == null or not game_started or is_over():
+		return
+	if get_tree().paused:
+		resume_game()
+		return
+	get_tree().paused = true
+	pause_layer.show()
+	pause_resume_button.grab_focus()
+	for key in ["engine", "boost"]:
+		sfx.loop(key, false)
+
+
+func resume_game() -> void:
+	pause_layer.hide()
+	get_tree().paused = false
 
 
 func _build_end_menu() -> void:
@@ -927,9 +1630,23 @@ func _fill_end_menu() -> void:
 
 
 func _return_to_menu() -> void:
+	get_tree().paused = false
+	lan_mode = false
+	lan_host = false
+	if multiplayer.multiplayer_peer != null:
+		multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+	if lobby_relay != null:
+		lobby_relay.leave_lobby()
+	if pause_layer != null:
+		pause_layer.hide()
 	game_started = false
+	tutorial_mode = false
+	multiplayer_mode = false
+	multiplayer_host = false
+	player.send_hits_over_network = false
 	end_layer.hide()
 	hud_layer.hide()
+	tutorial_layer.hide()
 	rematch() # clears score, stats and positions
 	overtime = false
 	pending.clear()
@@ -937,6 +1654,18 @@ func _return_to_menu() -> void:
 	shake = 0.0
 	camera.fov = 76.0
 	ball.freeze = true
+	opponent.visible = true
+	opponent.collision_layer = 4
+	opponent.collision_mask = 1 | 4
+	opponent.bot_controlled = true
+	player.spawn_position = Vector3(0.0, 0.0, 12.0)
+	player.spawn_yaw = 0.0
+	opponent.spawn_position = Vector3(0.0, 0.0, -12.0)
+	opponent.spawn_yaw = PI
+	player.reset_car()
+	opponent.reset_car()
+	if multiplayer_player_paint != Color.WHITE:
+		player.set_paint(multiplayer_player_paint)
 	for car in [player, opponent]:
 		car.set_physics_process(false)
 		car.boosting = false
@@ -1008,6 +1737,17 @@ func _on_goal_entered(body: Node3D, sign_z: float) -> void:
 	else:
 		score_blue += 1
 		status_label.text = "GOAL!  BLUE SCORES"
+	if multiplayer_mode and multiplayer_host:
+		var goal_event := {
+			"type": "goal",
+			"sign_z": sign_z,
+			"score_blue": score_blue,
+			"score_orange": score_orange
+		}
+		if lan_mode:
+			_lan_goal_event.rpc(goal_event)
+		elif lobby_relay != null:
+			lobby_relay.send_match_event(goal_event)
 	_play_goal_effect(sign_z)
 	message_seconds = 2.4
 	overtime = false
@@ -1077,6 +1817,7 @@ func _reset_kickoff() -> void:
 	player.reset_car()
 	if opponent != null:
 		opponent.reset_car()
+	ball.clear_pending_hits()
 	ball.global_position = Vector3(0.0, 1.2, 0.0)
 	ball.linear_velocity = Vector3.ZERO
 	ball.angular_velocity = Vector3.ZERO
@@ -1100,7 +1841,7 @@ func _mat(color: Color, metallic: float, roughness: float, emission := 0.0) -> S
 
 
 func _check_rules(delta: float) -> void:
-	if not game_started or ball == null or celebrating or kickoff_seconds > 0.0 or is_over():
+	if not game_started or tutorial_mode or (multiplayer_mode and not multiplayer_host) or ball == null or celebrating or kickoff_seconds > 0.0 or is_over():
 		pending.clear()
 		return
 	var p := ball.global_position
@@ -1161,15 +1902,537 @@ func _setup_language() -> void:
 	for key in words:
 		turkish.add_message(key, words[key])
 	TranslationServer.add_translation(turkish)
-	TranslationServer.set_locale("tr" if OS.get_locale_language() == "tr" else "en")
+	var locale := preferred_language
+	if locale.is_empty():
+		locale = "tr" if OS.get_locale_language() == "tr" else "en"
+	TranslationServer.set_locale(locale)
 
 
-func _toggle_language(button: Button) -> void:
-	TranslationServer.set_locale("en" if TranslationServer.get_locale().begins_with("tr") else "tr")
-	button.text = "LANGUAGE: ENGLISH"
+func _load_settings() -> void:
+	var config := ConfigFile.new()
+	config.load("user://settings.cfg")
+	preferred_language = str(config.get_value("game", "language", ""))
+	fullscreen_enabled = bool(config.get_value("display", "fullscreen", false))
+	controller_deadzone = clampf(float(config.get_value("controller", "deadzone", 0.2)), 0.05, 0.5)
+
+
+func _setup_input_map() -> void:
+	var forward_key := InputEventKey.new()
+	forward_key.keycode = KEY_W
+	var forward_axis := InputEventJoypadMotion.new()
+	forward_axis.axis = JOY_AXIS_LEFT_Y
+	forward_axis.axis_value = -1.0
+	_ensure_input_action("drive_forward", [forward_key, forward_axis], controller_deadzone)
+	var reverse_key := InputEventKey.new()
+	reverse_key.keycode = KEY_S
+	var reverse_axis := InputEventJoypadMotion.new()
+	reverse_axis.axis = JOY_AXIS_LEFT_Y
+	reverse_axis.axis_value = 1.0
+	_ensure_input_action("drive_reverse", [reverse_key, reverse_axis], controller_deadzone)
+	var left_key := InputEventKey.new()
+	left_key.keycode = KEY_A
+	var left_axis := InputEventJoypadMotion.new()
+	left_axis.axis = JOY_AXIS_LEFT_X
+	left_axis.axis_value = -1.0
+	_ensure_input_action("steer_left", [left_key, left_axis], controller_deadzone)
+	var right_key := InputEventKey.new()
+	right_key.keycode = KEY_D
+	var right_axis := InputEventJoypadMotion.new()
+	right_axis.axis = JOY_AXIS_LEFT_X
+	right_axis.axis_value = 1.0
+	_ensure_input_action("steer_right", [right_key, right_axis], controller_deadzone)
+	var jump_key := InputEventKey.new()
+	jump_key.keycode = KEY_SPACE
+	var jump_button := InputEventJoypadButton.new()
+	jump_button.button_index = JOY_BUTTON_A
+	_ensure_input_action("jump", [jump_key, jump_button])
+	var boost_key := InputEventKey.new()
+	boost_key.keycode = KEY_SHIFT
+	var boost_button := InputEventJoypadButton.new()
+	boost_button.button_index = JOY_BUTTON_B
+	_ensure_input_action("boost", [boost_key, boost_button])
+	var slide_key := InputEventKey.new()
+	slide_key.keycode = KEY_CTRL
+	var slide_button := InputEventJoypadButton.new()
+	slide_button.button_index = JOY_BUTTON_X
+	_ensure_input_action("powerslide", [slide_key, slide_button])
+	var camera_key := InputEventKey.new()
+	camera_key.keycode = KEY_C
+	var camera_button := InputEventJoypadButton.new()
+	camera_button.button_index = JOY_BUTTON_Y
+	_ensure_input_action("ball_camera", [camera_key, camera_button])
+	var accept_button := InputEventJoypadButton.new()
+	accept_button.button_index = JOY_BUTTON_A
+	_ensure_action_event("ui_accept", accept_button)
+	var cancel_button := InputEventJoypadButton.new()
+	cancel_button.button_index = JOY_BUTTON_B
+	_ensure_action_event("ui_cancel", cancel_button)
+	var cancel_key := InputEventKey.new()
+	cancel_key.keycode = KEY_ESCAPE
+	_ensure_action_event("ui_cancel", cancel_key)
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventJoypadButton and event.pressed:
+		active_input_device = "gamepad"
+		_refresh_tutorial_text()
+	elif event is InputEventJoypadMotion and absf(event.axis_value) > 0.35:
+		active_input_device = "gamepad"
+		_refresh_tutorial_text()
+	elif event is InputEventKey and event.pressed and not event.echo:
+		active_input_device = "keyboard"
+		_refresh_tutorial_text()
+
+
+func _ensure_action_event(action: String, event: InputEvent) -> void:
+	if not InputMap.has_action(action):
+		InputMap.add_action(action)
+	if not InputMap.action_has_event(action, event):
+		InputMap.action_add_event(action, event)
+
+
+func _controller_select_hint() -> String:
+	var devices := Input.get_connected_joypads()
+	if devices.is_empty():
+		return "[ENTER]"
+	var controller_name := Input.get_joy_name(devices[0]).to_lower()
+	if "playstation" in controller_name or "dualshock" in controller_name or "dualsense" in controller_name or "sony" in controller_name:
+		return "[X]"
+	return "[A]"
+
+
+func _refresh_action_hints() -> void:
+	var hint := _controller_select_hint()
+	for button in get_tree().get_nodes_in_group("menu_option_buttons"):
+		var action_hint := button.get_node_or_null("ActionHint") as Label
+		if action_hint != null:
+			action_hint.text = hint
+
+
+func _on_joy_connection_changed(_device: int, _connected: bool) -> void:
+	_refresh_action_hints()
+	if not Input.get_connected_joypads().is_empty() and active_input_device == "keyboard":
+		active_input_device = "gamepad"
+	_refresh_tutorial_text()
+	if settings_root != null and settings_root.visible:
+		_refresh_settings_text()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if game_started or not menu_layer.visible:
+		return
+	if not event.is_action_pressed("ui_cancel"):
+		return
+	if settings_root.visible:
+		settings_root.hide()
+		_show_page(menu_pages[0], menu_pages)
+	elif menu_pages[1].visible or menu_pages[2].visible:
+		_show_page(menu_pages[0], menu_pages)
+
+
+func _ensure_input_action(action: String, events: Array, deadzone: float = 0.2) -> void:
+	if not InputMap.has_action(action):
+		InputMap.add_action(action, deadzone)
+	if InputMap.action_get_events(action).is_empty():
+		for event in events:
+			InputMap.action_add_event(action, event)
+	InputMap.action_set_deadzone(action, deadzone)
+
+
+func _set_language(locale: String) -> void:
+	preferred_language = locale
+	TranslationServer.set_locale(locale)
+	_save_settings()
 	_refresh_menu_text()
+	_refresh_settings_text()
+
+
+func _toggle_fullscreen() -> void:
+	fullscreen_enabled = not fullscreen_enabled
+	call_deferred("_apply_fullscreen")
+	_save_settings()
+	_refresh_settings_text()
+
+
+func _apply_fullscreen() -> void:
+	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if fullscreen_enabled else DisplayServer.WINDOW_MODE_WINDOWED)
+
+
+func _set_controller_deadzone(value: float) -> void:
+	controller_deadzone = value
+	for action in ["drive_forward", "drive_reverse", "steer_left", "steer_right"]:
+		if InputMap.has_action(action):
+			InputMap.action_set_deadzone(action, controller_deadzone)
+	_save_settings()
+	_refresh_settings_text()
+
+
+func _save_settings() -> void:
+	var config := ConfigFile.new()
+	config.set_value("game", "language", preferred_language)
+	config.set_value("display", "fullscreen", fullscreen_enabled)
+	config.set_value("controller", "deadzone", controller_deadzone)
+	config.save("user://settings.cfg")
+
+
+func _refresh_settings_text() -> void:
+	if settings_root == null:
+		return
+	settings_title.text = tr("SETTINGS")
+	settings_language_heading.text = tr("LANGUAGE")
+	english_button.text = tr("ENGLISH")
+	turkish_button.text = tr("TURKISH")
+	fullscreen_button.text = tr("FULLSCREEN") + ": " + (tr("ON") if fullscreen_enabled else tr("OFF"))
+	deadzone_label.text = tr("STICK DEADZONE: %d%%") % roundi(controller_deadzone * 100.0)
+	settings_controller_heading.text = tr("CONTROLLER")
+	controller_status_label.text = tr("CONTROLLER CONNECTED") if not Input.get_connected_joypads().is_empty() else tr("NO CONTROLLER DETECTED")
+	controller_help_label.text = tr("LEFT STICK DRIVE/STEER  •  A JUMP  •  B BOOST  •  X POWERSLIDE  •  Y BALL CAM  •  START PAUSE")
+	settings_back_button.text = tr("BACK")
 
 
 func _refresh_menu_text() -> void:
 	bot_button.text = tr("BOT   <  %s  >") % tr(LEVELS[level][0])
 	length_button.text = tr("LENGTH   <  %d MIN  >") % int(match_length / 60.0)
+	play_menu_button.text = tr("PLAY MATCH")
+	garage_menu_button.text = tr("GARAGE")
+	help_menu_button.text = tr("HOW TO PLAY")
+	settings_button.text = tr("SETTINGS")
+	quit_menu_button.text = tr("QUIT")
+	garage_heading.text = tr("PAINT YOUR CAR")
+	paint_picker.text = tr("CUSTOM COLOR")
+	garage_back_button.text = tr("BACK")
+	help_back_button.text = tr("BACK")
+	help_content.text = tr("W / S   Drive and reverse\nA / D   Steer\nSPACE   Jump, press again to dodge\nSHIFT   Boost\nCTRL   Powerslide\nC   Ball cam\nESC   Pause\nR   Rematch after full time\n\nScore in the orange goal!")
+	_refresh_settings_text()
+
+
+func _build_play_modes(parent: Control, home: Control) -> void:
+	play_modes_root = Control.new()
+	play_modes_root.name = "PlayModes"
+	play_modes_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	play_modes_root.visible = false
+	play_modes_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	parent.add_child(play_modes_root)
+	var shade := ColorRect.new()
+	shade.color = Color(0.005, 0.015, 0.04, 0.68)
+	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	play_modes_root.add_child(shade)
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	play_modes_root.add_child(center)
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(520.0, 390.0)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.025, 0.065, 0.12, 0.99)
+	style.border_color = Color(0.12, 0.55, 0.88, 0.9)
+	style.set_border_width_all(2)
+	style.set_corner_radius_all(14)
+	style.content_margin_left = 34.0
+	style.content_margin_right = 34.0
+	style.content_margin_top = 28.0
+	style.content_margin_bottom = 28.0
+	panel.add_theme_stylebox_override("panel", style)
+	center.add_child(panel)
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 12)
+	panel.add_child(column)
+	_label(column, "PLAY", Vector2.ZERO, Vector2(450.0, 52.0), 34, Color(0.55, 0.88, 1.0), HORIZONTAL_ALIGNMENT_CENTER)
+	queue_button = _menu_button(column, "1V1 QUEUE", true)
+	queue_button.custom_minimum_size = Vector2(452.0, 54.0)
+	queue_button.pressed.connect(_start_queue)
+	queue_status_label = _label(column, "", Vector2.ZERO, Vector2(452.0, 28.0), 15, Color(0.72, 0.88, 0.98), HORIZONTAL_ALIGNMENT_CENTER)
+	var private_button := _menu_button(column, "PRIVATE MATCH")
+	private_button.custom_minimum_size = Vector2(452.0, 54.0)
+	private_button.pressed.connect(_show_private_match)
+	var bot_button := _menu_button(column, "PLAY WITH BOT")
+	bot_button.custom_minimum_size = Vector2(452.0, 54.0)
+	bot_button.pressed.connect(_start_match)
+	var back_button := _menu_button(column, "BACK")
+	back_button.custom_minimum_size = Vector2(452.0, 54.0)
+	back_button.pressed.connect(func():
+		_cancel_queue()
+		play_modes_root.hide()
+		_show_page(home, menu_pages))
+
+	private_match_root = Control.new()
+	private_match_root.name = "PrivateMatch"
+	private_match_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	private_match_root.visible = false
+	private_match_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	parent.add_child(private_match_root)
+	var private_shade := ColorRect.new()
+	private_shade.color = Color(0.005, 0.015, 0.04, 0.68)
+	private_shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	private_match_root.add_child(private_shade)
+	var private_center := CenterContainer.new()
+	private_center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	private_match_root.add_child(private_center)
+	var private_panel := PanelContainer.new()
+	private_panel.custom_minimum_size = Vector2(560.0, 620.0)
+	private_panel.add_theme_stylebox_override("panel", style)
+	private_center.add_child(private_panel)
+	var private_scroll := ScrollContainer.new()
+	private_scroll.custom_minimum_size = Vector2(500.0, 560.0)
+	private_panel.add_child(private_scroll)
+	var private_column := VBoxContainer.new()
+	private_column.add_theme_constant_override("separation", 10)
+	private_scroll.add_child(private_column)
+	_label(private_column, "PRIVATE MATCH", Vector2.ZERO, Vector2(490.0, 48.0), 30, Color(0.55, 0.88, 1.0), HORIZONTAL_ALIGNMENT_CENTER)
+	_label(private_column, "LAN • LOCAL NETWORK", Vector2.ZERO, Vector2(492.0, 24.0), 14, Color(0.4, 0.85, 1.0), HORIZONTAL_ALIGNMENT_LEFT)
+	lan_ip_field = LineEdit.new()
+	lan_ip_field.placeholder_text = "Host IP (e.g. 192.168.1.20)"
+	lan_ip_field.text = "127.0.0.1"
+	lan_ip_field.custom_minimum_size = Vector2(492.0, 40.0)
+	private_column.add_child(lan_ip_field)
+	var lan_buttons := HBoxContainer.new()
+	lan_buttons.add_theme_constant_override("separation", 10)
+	private_column.add_child(lan_buttons)
+	var lan_host_button := _menu_button(lan_buttons, "HOST LAN")
+	lan_host_button.custom_minimum_size = Vector2(238.0, 42.0)
+	lan_host_button.pressed.connect(_host_lan_match)
+	var lan_join_button := _menu_button(lan_buttons, "JOIN LAN")
+	lan_join_button.custom_minimum_size = Vector2(238.0, 42.0)
+	lan_join_button.pressed.connect(_join_lan_match)
+	lan_status_label = _label(private_column, "", Vector2.ZERO, Vector2(492.0, 24.0), 14, Color(0.72, 0.88, 0.98), HORIZONTAL_ALIGNMENT_CENTER)
+	var create_button := _menu_button(private_column, "CREATE LOBBY")
+	create_button.custom_minimum_size = Vector2(492.0, 48.0)
+	create_button.pressed.connect(_create_private_lobby)
+	lobby_code_label = _label(private_column, "", Vector2.ZERO, Vector2(492.0, 58.0), 34, Color(1.0, 0.82, 0.25), HORIZONTAL_ALIGNMENT_CENTER)
+	lobby_status_label = _label(private_column, "", Vector2.ZERO, Vector2(492.0, 30.0), 16, Color(0.72, 0.88, 0.98), HORIZONTAL_ALIGNMENT_CENTER)
+	var join_title := _label(private_column, "JOIN WITH CODE", Vector2.ZERO, Vector2(492.0, 26.0), 14, Color(0.72, 0.88, 0.98), HORIZONTAL_ALIGNMENT_LEFT)
+	lobby_join_field = LineEdit.new()
+	lobby_join_field.placeholder_text = "ABC234XY"
+	lobby_join_field.max_length = 8
+	lobby_join_field.custom_minimum_size = Vector2(492.0, 46.0)
+	private_column.add_child(lobby_join_field)
+	lobby_join_button = _menu_button(private_column, "JOIN")
+	lobby_join_button.custom_minimum_size = Vector2(492.0, 46.0)
+	lobby_join_button.pressed.connect(_join_private_lobby)
+	lobby_start_button = _menu_button(private_column, "START MATCH")
+	lobby_start_button.custom_minimum_size = Vector2(492.0, 46.0)
+	lobby_start_button.disabled = true
+	lobby_start_button.pressed.connect(_start_private_lobby_match)
+	var private_back_button := _menu_button(private_column, "BACK")
+	private_back_button.custom_minimum_size = Vector2(492.0, 46.0)
+	private_back_button.pressed.connect(func():
+		lan_mode = false
+		lan_host = false
+		if multiplayer.multiplayer_peer != null:
+			multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+		if lobby_relay != null:
+			lobby_relay.leave_lobby()
+		private_match_root.hide()
+		play_modes_root.show()
+		lobby_code_label.text = ""
+		lobby_status_label.text = ""
+		lobby_start_button.disabled = true)
+
+
+func _show_play_modes() -> void:
+	for page in menu_pages:
+		page.hide()
+	if private_match_root != null:
+		private_match_root.hide()
+	play_modes_root.show()
+	for child in play_modes_root.get_children():
+		if child is CenterContainer:
+			for panel in child.get_children():
+				for column in panel.get_children():
+					for control in column.get_children():
+						if control is Button:
+							control.grab_focus()
+							break
+
+
+func _show_private_match() -> void:
+	play_modes_root.hide()
+	private_match_root.show()
+	lobby_join_field.grab_focus()
+
+
+func _start_queue() -> void:
+	if lobby_relay == null or queue_active:
+		return
+	queue_active = true
+	queue_button.disabled = true
+	queue_button.text = tr("SEARCHING FOR 1V1...")
+	queue_status_label.text = tr("WAITING FOR OPPONENT...")
+	lobby_relay.configure(_relay_url())
+	pending_lobby_action = "queue"
+	lobby_relay.connect_relay()
+	private_lobby_host = false
+	lobby_status_label.text = tr("SEARCHING FOR 1V1...")
+
+
+func _create_private_lobby() -> void:
+	private_lobby_host = true
+	lobby_code_label.text = ""
+	lobby_status_label.text = tr("CONNECTING...")
+	lobby_relay.configure(_relay_url())
+	pending_lobby_action = "create"
+	lobby_relay.connect_relay()
+
+
+func _join_private_lobby() -> void:
+	var code := lobby_join_field.text.strip_edges().to_upper()
+	if code.length() != 8:
+		lobby_status_label.text = tr("ENTER AN 8-CHARACTER CODE")
+		return
+	private_lobby_host = false
+	lobby_status_label.text = tr("JOINING...")
+	lobby_relay.configure(_relay_url())
+	pending_lobby_action = "join"
+	pending_lobby_code = code
+	lobby_relay.connect_relay()
+
+
+func _on_relay_connected() -> void:
+	match pending_lobby_action:
+		"create":
+			lobby_relay.create_lobby()
+		"join":
+			lobby_relay.join_lobby(pending_lobby_code)
+		"queue":
+			lobby_relay.send_queue_request()
+	pending_lobby_action = ""
+
+
+func _cancel_queue() -> void:
+	queue_active = false
+	queue_button.disabled = false
+	queue_button.text = tr("1V1 QUEUE")
+	queue_status_label.text = ""
+	if lobby_relay != null:
+		lobby_relay.leave_lobby()
+
+
+func _start_private_lobby_match() -> void:
+	if lan_mode:
+		if not lan_host or multiplayer.get_peers().is_empty():
+			lan_status_label.text = tr("WAITING FOR PLAYER...")
+			return
+		_lan_begin_match.rpc()
+		_start_match(true, true)
+		return
+	if lobby_relay != null:
+		lobby_relay.start_match()
+
+
+func _host_lan_match() -> void:
+	lan_peer = ENetMultiplayerPeer.new()
+	var error := lan_peer.create_server(27015, 1)
+	if error != OK:
+		lan_status_label.text = tr("LAN HOST FAILED")
+		return
+	multiplayer.multiplayer_peer = lan_peer
+	lan_mode = true
+	lan_host = true
+	lobby_player_count = 1
+	lobby_start_button.disabled = true
+	lobby_status_label.text = tr("LAN • WAITING FOR PLAYER")
+	var local_address := "127.0.0.1"
+	for address in IP.get_local_addresses():
+		if address.contains(".") and not address.begins_with("127."):
+			local_address = address
+			break
+	lan_status_label.text = tr("LAN HOST READY • %s:27015") % local_address
+
+
+func _join_lan_match() -> void:
+	var address := lan_ip_field.text.strip_edges()
+	if address.is_empty():
+		lan_status_label.text = tr("ENTER HOST IP")
+		return
+	lan_peer = ENetMultiplayerPeer.new()
+	var error := lan_peer.create_client(address, 27015)
+	if error != OK:
+		lan_status_label.text = tr("LAN JOIN FAILED")
+		return
+	multiplayer.multiplayer_peer = lan_peer
+	lan_mode = true
+	lan_host = false
+	lan_status_label.text = tr("CONNECTING TO LAN...")
+
+
+func _on_lan_peer_connected(_peer_id: int) -> void:
+	if not lan_mode:
+		return
+	if lan_host:
+		lobby_player_count = 2
+		lobby_status_label.text = tr("PLAYERS: 2 / 2")
+		lobby_start_button.disabled = false
+		lan_status_label.text = tr("PLAYER CONNECTED • HOST CAN START")
+	else:
+		lan_status_label.text = tr("CONNECTED • WAITING FOR HOST")
+
+
+func _on_lan_connected_to_server() -> void:
+	if lan_mode:
+		lan_status_label.text = tr("CONNECTED • WAITING FOR HOST")
+
+
+func _on_lan_connection_failed() -> void:
+	if lan_mode:
+		lan_status_label.text = tr("LAN CONNECTION FAILED")
+		multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+		lan_peer = null
+		lan_mode = false
+
+
+func _on_lan_peer_disconnected(_peer_id: int) -> void:
+	if lan_mode:
+		if not game_started:
+			lan_status_label.text = tr("PLAYER DISCONNECTED")
+			lobby_start_button.disabled = true
+			return
+		_on_peer_left()
+
+
+@rpc("authority", "call_remote", "reliable", 0)
+func _lan_begin_match() -> void:
+	_start_match(true, false)
+
+
+func _on_lobby_created(code: String) -> void:
+	lobby_code_label.text = code
+	lobby_status_label.text = tr("WAITING FOR PLAYER...")
+	lobby_start_button.disabled = true
+
+
+func _on_lobby_joined(_code: String) -> void:
+	lobby_status_label.text = tr("CONNECTED TO LOBBY")
+	lobby_start_button.disabled = true
+
+
+func _on_lobby_updated(player_count: int) -> void:
+	lobby_player_count = player_count
+	lobby_status_label.text = tr("PLAYERS: %d / 2") % player_count
+	lobby_start_button.disabled = not private_lobby_host or player_count < 2
+	if queue_active:
+		queue_status_label.text = tr("WAITING FOR OPPONENT...") if player_count < 2 else tr("OPPONENT FOUND! CONNECTING...")
+
+
+func _on_lobby_error(message: String) -> void:
+	lobby_status_label.text = message
+	lobby_start_button.disabled = true
+	if queue_active:
+		queue_active = false
+		queue_button.disabled = false
+		queue_button.text = tr("1V1 QUEUE")
+		queue_status_label.text = message
+
+
+func _on_private_match_started(is_host: bool) -> void:
+	queue_active = false
+	queue_button.disabled = false
+	queue_button.text = tr("1V1 QUEUE")
+	queue_status_label.text = ""
+	play_modes_root.hide()
+	private_match_root.hide()
+	_start_match(true, is_host)
+
+
+func _relay_url() -> String:
+	var config := ConfigFile.new()
+	config.load("user://settings.cfg")
+	return str(config.get_value("relay", "url", lobby_relay.relay_url if lobby_relay != null else "wss://leaguerocket.onrender.com"))

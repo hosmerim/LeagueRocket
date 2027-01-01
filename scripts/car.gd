@@ -26,6 +26,8 @@ var bot_jump_cooldown := 0.0
 var ball_hit_cooldown := 0.0
 var visual_root: Node3D
 signal ball_hit(speed: float)
+signal ball_hit_requested(speed: float, change: Vector3, impact: Vector3, weight: float)
+var send_hits_over_network := false
 var skill_speed := 1.0
 var skill_lead := 0.3
 var drifting := false
@@ -39,8 +41,15 @@ func _ready() -> void:
 
 
 func _physics_process(delta: float) -> void:
+	if global_position.y < -2.0:
+		reset_car()
+		global_position.y = 0.1
+		force_update_transform()
+		apply_floor_snap()
 	bot_jump_cooldown = maxf(0.0, bot_jump_cooldown - delta)
 	ball_hit_cooldown = maxf(0.0, ball_hit_cooldown - delta)
+	if not bot_controlled:
+		jump_requested = Input.is_action_just_pressed("jump")
 	if is_on_floor():
 		jumps_used = 0
 	if bot_controlled:
@@ -108,15 +117,10 @@ func _physics_process(delta: float) -> void:
 	jump_requested = false
 
 
-func _input(event: InputEvent) -> void:
-	if not bot_controlled and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_SPACE:
-		jump_requested = true
-
-
 # The car never collides with the ball: it only senses it, so nothing can slow it down.
 # The ball still collides with the car (see ball.gd) and is the only one that reacts.
 func _hit_ball() -> void:
-	if ball == null or ball.freeze:
+	if ball == null or kickoff_locked or (ball.freeze and not send_hits_over_network):
 		return
 	# Closest point of the car's hitbox to the ball centre.
 	var local := to_local(ball.global_position)
@@ -143,7 +147,14 @@ func _hit_ball() -> void:
 	# Squeezed against a wall: pop the ball up so the car can pass underneath.
 	if pinch != Vector3.ZERO and pinch.y == 0.0 and velocity.dot(pinch) < -1.0:
 		change.y = maxf(change.y, 6.0 + car_speed * 0.25 - ball.linear_velocity.y)
-	ball.apply_central_impulse(change * ball.mass)
+	var hit_weight := 1.0 + maxf(to_ball.y, 0.0) * 0.25
+	if jumps_used >= 2:
+		hit_weight *= 1.12
+	if send_hits_over_network:
+		ball.call("queue_hit", change, self, to_ball, hit_weight)
+		ball_hit_requested.emit(car_speed, change, to_ball, hit_weight)
+	else:
+		ball.call("queue_hit", change, self, to_ball, hit_weight)
 	ball_hit_cooldown = 0.08
 	ball_hit.emit(car_speed)
 
@@ -163,10 +174,10 @@ func set_paint(color: Color) -> void:
 
 
 func _update_player_input() -> void:
-	throttle = float(Input.is_key_pressed(KEY_W)) - float(Input.is_key_pressed(KEY_S))
-	steering = float(Input.is_key_pressed(KEY_D)) - float(Input.is_key_pressed(KEY_A))
-	boosting = Input.is_key_pressed(KEY_SHIFT) and throttle > 0.0
-	drifting = Input.is_key_pressed(KEY_CTRL)
+	throttle = Input.get_axis("drive_reverse", "drive_forward")
+	steering = Input.get_axis("steer_left", "steer_right")
+	boosting = Input.is_action_pressed("boost") and throttle > 0.0
+	drifting = Input.is_action_pressed("powerslide")
 
 
 func _update_bot() -> void:
@@ -198,8 +209,9 @@ func _update_bot() -> void:
 
 func _build_car() -> void:
 	collision_layer = 4
-	collision_mask = 1 # world only; the ball (layer 2) is left out on purpose
+	collision_mask = 1 | 4 # cars collide with the world and each other, but not the ball
 	safe_margin = 0.06
+	floor_snap_length = 0.4
 	# Never treat the ball as ground, and never inherit its velocity.
 	platform_floor_layers = 1
 	platform_wall_layers = 0
