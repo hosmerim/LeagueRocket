@@ -78,8 +78,19 @@ wss.on('connection', (ws) => {
     if (payload.type === 'game_state') {
       const lobby = lobbies.get(ws.lobbyCode);
       if (!lobby || !lobby.players.has(ws)) return;
+      const state = payload.state && typeof payload.state === 'object' ? payload.state : {};
+      const forwardedState = {...state, host: ws.isHost};
       lobby.players.forEach((player) => {
-        if (player !== ws) send(player, {type: 'game_state', state: payload.state});
+        if (player !== ws) send(player, {type: 'game_state', state: forwardedState});
+      });
+      return;
+    }
+
+    if (payload.type === 'match_event') {
+      const lobby = lobbies.get(ws.lobbyCode);
+      if (!lobby || !lobby.players.has(ws) || !ws.isHost) return;
+      lobby.players.forEach((player) => {
+        if (player !== ws) send(player, {type: 'match_event', event: payload.event});
       });
       return;
     }
@@ -91,6 +102,7 @@ wss.on('connection', (ws) => {
     if (payload.type === 'queue') {
       if (queue.has(ws)) return;
       queue.add(ws);
+      ws.lobbyCode = 'QUEUE';
       send(ws, {type: 'joined', code: 'QUEUE', player_count: 1});
       if (queue.size >= 2) {
         const players = Array.from(queue);
