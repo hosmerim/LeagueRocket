@@ -71,7 +71,16 @@ wss.on('connection', (ws) => {
       const lobby = lobbies.get(ws.lobbyCode);
       if (!lobby || !ws.isHost) return send(ws, {type: 'error', message: 'Oyunu başlatma yetkiniz yok'});
       if (lobby.players.size < 2) return send(ws, {type: 'error', message: 'Rakip bekleniyor'});
-      broadcast(lobby, {type: 'start'});
+      lobby.players.forEach((player) => send(player, {type: 'start', host: player === lobby.host}));
+      return;
+    }
+
+    if (payload.type === 'game_state') {
+      const lobby = lobbies.get(ws.lobbyCode);
+      if (!lobby || !lobby.players.has(ws)) return;
+      lobby.players.forEach((player) => {
+        if (player !== ws) send(player, {type: 'game_state', state: payload.state});
+      });
       return;
     }
 
@@ -86,12 +95,15 @@ wss.on('connection', (ws) => {
       if (queue.size >= 2) {
         const players = Array.from(queue);
         queue.clear();
+        const code = makeCode();
         const lobby = {host: players[0], players: new Set(players)};
+        lobbies.set(code, lobby);
         players[0].isHost = true;
-        players[0].lobbyCode = 'QUEUE';
-        players[1].lobbyCode = 'QUEUE';
+        players[0].lobbyCode = code;
+        players[1].isHost = false;
+        players[1].lobbyCode = code;
         lobby.players.forEach((player) => send(player, {type: 'player_joined', player_count: 2}));
-        lobby.players.forEach((player) => send(player, {type: 'start'}));
+        lobby.players.forEach((player) => send(player, {type: 'start', host: player === lobby.host}));
       }
       return;
     }
@@ -101,6 +113,7 @@ wss.on('connection', (ws) => {
 });
 
 function leaveLobby(ws) {
+  queue.delete(ws);
   if (!ws.lobbyCode) return;
   const lobby = lobbies.get(ws.lobbyCode);
   if (!lobby) return;
@@ -115,12 +128,5 @@ function leaveLobby(ws) {
   ws.lobbyCode = null;
   ws.isHost = false;
 }
-
-// queue cleanup
-queue.forEach((ws) => {
-  ws.lobbyCode = null;
-  ws.isHost = false;
-});
-queue.clear();
 
 server.listen(port, '0.0.0.0', () => console.log(`League Rocket relay listening on ${port}`));
