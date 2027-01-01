@@ -78,10 +78,11 @@ wss.on('connection', (ws) => {
     if (payload.type === 'game_state') {
       const lobby = lobbies.get(ws.lobbyCode);
       if (!lobby || !lobby.players.has(ws)) return;
-      const state = payload.state && typeof payload.state === 'object' ? payload.state : {};
-      const forwardedState = {...state, host: ws.isHost};
+      const state = Array.isArray(payload.state) ? payload.state : [];
       lobby.players.forEach((player) => {
-        if (player !== ws) send(player, {type: 'game_state', state: forwardedState});
+        if (player !== ws && player.bufferedAmount < 32768) {
+          send(player, {type: 'game_state', host: ws.isHost, state});
+        }
       });
       return;
     }
@@ -92,6 +93,13 @@ wss.on('connection', (ws) => {
       lobby.players.forEach((player) => {
         if (player !== ws) send(player, {type: 'match_event', event: payload.event});
       });
+      return;
+    }
+
+    if (payload.type === 'ball_hit_request') {
+      const lobby = lobbies.get(ws.lobbyCode);
+      if (!lobby || !lobby.players.has(ws) || ws.isHost) return;
+      send(lobby.host, {type: 'ball_hit_request', hit: payload.hit});
       return;
     }
 
